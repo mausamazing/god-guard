@@ -73,20 +73,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val updateChecking = MutableStateFlow(false)
     val updateDownloading = MutableStateFlow(false)
     val updateProgress = MutableStateFlow(0f)
+    val showUpdatePrompt = MutableStateFlow(false)
+    private var lastUpdateCheckMillis = 0L
 
     init {
         refreshDeviceState()
         checkForUpdates(silent = true)
     }
 
+    fun dismissUpdatePrompt() {
+        showUpdatePrompt.value = false
+    }
+
+    fun checkForUpdatesIfDue() {
+        val now = System.currentTimeMillis()
+        if (now - lastUpdateCheckMillis > 15 * 60_000L) {
+            checkForUpdates(silent = true)
+        }
+    }
+
     fun checkForUpdates(silent: Boolean = false) {
         if (updateChecking.value) return
         updateChecking.value = true
+        lastUpdateCheckMillis = System.currentTimeMillis()
         viewModelScope.launch {
             val res = com.godguard.app.updater.AppUpdater.fetchLatestRelease()
             updateChecking.value = false
             res.onSuccess { release ->
                 availableUpdate.value = release
+                if (release != null) {
+                    showUpdatePrompt.value = true
+                }
                 if (!silent) {
                     statusMessage.value = if (release != null) {
                         "Update v${release.versionName} is ready!"

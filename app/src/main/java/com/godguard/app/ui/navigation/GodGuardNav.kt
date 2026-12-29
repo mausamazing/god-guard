@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import com.godguard.app.model.DeviceRole
 import com.godguard.app.ui.screens.AdminScreen
 import com.godguard.app.ui.screens.AiLimitsScreen
@@ -48,6 +49,10 @@ enum class GuardTab(val label: String, val icon: ImageVector) {
 fun GodGuardRoot(mainViewModel: MainViewModel, adminViewModel: AdminViewModel) {
     val role by mainViewModel.deviceRole.collectAsState()
     val statusMessage by mainViewModel.statusMessage.collectAsState()
+    val availableUpdate by mainViewModel.availableUpdate.collectAsState()
+    val showUpdatePrompt by mainViewModel.showUpdatePrompt.collectAsState()
+    val updateDownloading by mainViewModel.updateDownloading.collectAsState()
+    val updateProgress by mainViewModel.updateProgress.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by remember { mutableStateOf(GuardTab.HOME) }
 
@@ -56,6 +61,43 @@ fun GodGuardRoot(mainViewModel: MainViewModel, adminViewModel: AdminViewModel) {
             snackbarHostState.showSnackbar(it)
             mainViewModel.clearStatusMessage()
         }
+    }
+
+    if (showUpdatePrompt && availableUpdate != null) {
+        val release = availableUpdate!!
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!updateDownloading) mainViewModel.dismissUpdatePrompt() },
+            title = { Text("Update Available: v${release.versionName}") },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    Text(
+                        release.changelog.ifBlank { "A newer version of God Guard is ready to install." }
+                    )
+                    if (updateDownloading) {
+                        androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.padding(top = 12.dp))
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { updateProgress },
+                            modifier = androidx.compose.ui.Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    enabled = !updateDownloading,
+                    onClick = { mainViewModel.downloadAndInstallUpdate() }
+                ) {
+                    Text(if (updateDownloading) "Downloading..." else "Update Now")
+                }
+            },
+            dismissButton = {
+                if (!updateDownloading) {
+                    androidx.compose.material3.TextButton(
+                        onClick = { mainViewModel.dismissUpdatePrompt() }
+                    ) { Text("Later") }
+                }
+            }
+        )
     }
 
     if (role == DeviceRole.UNSET) {
