@@ -69,7 +69,7 @@ fun LockdownScreen(viewModel: MainViewModel) {
                     singleLine = true
                 )
                 Button(onClick = {
-                    val mins = (customMinutes.toIntOrNull() ?: 60).coerceIn(5, 1440)
+                    val mins = (customMinutes.toIntOrNull() ?: 60).coerceIn(1, 1440)
                     viewModel.startLockdown(mins)
                 }) {
                     Text("Start Lockdown")
