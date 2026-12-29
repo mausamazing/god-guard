@@ -45,6 +45,9 @@ fun HomeScreen(viewModel: MainViewModel, onOpenLockdown: () -> Unit, onOpenAi: (
     val role by viewModel.deviceRole.collectAsState()
     val limits by viewModel.dailyLimits.collectAsState()
     val events by viewModel.recentEvents.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
+    val updateDownloading by viewModel.updateDownloading.collectAsState()
+    val updateProgress by viewModel.updateProgress.collectAsState()
 
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(lockdown.active, maintenance.active) {
@@ -71,6 +74,27 @@ fun HomeScreen(viewModel: MainViewModel, onOpenLockdown: () -> Unit, onOpenAi: (
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(12.dp)
                 )
+            }
+        }
+
+        availableUpdate?.let { release ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Update Available: v${release.versionName}", fontWeight = FontWeight.Bold)
+                    if (release.changelog.isNotBlank()) {
+                        Text(release.changelog, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (updateDownloading) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { updateProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Button(onClick = { viewModel.downloadAndInstallUpdate() }) {
+                            Text("Update Now")
+                        }
+                    }
+                }
             }
         }
 

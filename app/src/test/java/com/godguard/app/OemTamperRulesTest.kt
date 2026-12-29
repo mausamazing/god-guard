@@ -138,4 +138,21 @@ class OemTamperRulesTest {
         )
         assertEquals(TamperDecision.Allow, samsungRules.evaluate(dashboard, tierBActive = true, maintenanceActive = false))
     }
+
+    @Test
+    fun allowsPackageInstallerUpdateDialogButBlocksUninstallDialog() {
+        val updateDialog = WindowSnapshot(
+            packageName = "com.google.android.packageinstaller",
+            className = "com.android.packageinstaller.InstallStart",
+            visibleTexts = listOf("God Guard", "Do you want to update this app?", "Update", "Cancel")
+        )
+        assertEquals(TamperDecision.Allow, samsungRules.evaluate(updateDialog, tierBActive = false, maintenanceActive = false))
+
+        val uninstallDialog = WindowSnapshot(
+            packageName = "com.google.android.packageinstaller",
+            className = "com.android.packageinstaller.UninstallerActivity",
+            visibleTexts = listOf("God Guard", "Do you want to uninstall this app?", "OK", "Cancel")
+        )
+        assertTrue(samsungRules.evaluate(uninstallDialog, tierBActive = false, maintenanceActive = false) is TamperDecision.Block)
+    }
 }

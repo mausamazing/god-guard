@@ -187,5 +187,33 @@ fun MaintenanceScreen(viewModel: MainViewModel) {
                 }
             }
         }
+
+        SectionHeader("App Updates")
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Version ${com.godguard.app.BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Medium)
+                    Text("Build ${com.godguard.app.BuildConfig.VERSION_CODE}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val updateChecking by viewModel.updateChecking.collectAsState()
+                val availableUpdate by viewModel.availableUpdate.collectAsState()
+                if (availableUpdate != null) {
+                    Button(onClick = { viewModel.downloadAndInstallUpdate() }) {
+                        Text("Update Now")
+                    }
+                } else {
+                    OutlinedButton(
+                        enabled = !updateChecking,
+                        onClick = { viewModel.checkForUpdates(silent = false) }
+                    ) {
+                        Text(if (updateChecking) "Checking..." else "Check Now")
+                    }
+                }
+            }
+        }
     }
 }

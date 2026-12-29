@@ -65,8 +65,15 @@ class OemTamperRules(val oemFamily: OemFamily) {
         }
 
         // Tier A (24/7): Protect God Guard's own tamper surfaces on all OEMs (including SubSettings)
+        // Allow intentional Update/Install dialogs while blocking Uninstall/Remove/Delete.
         if (pkg in PACKAGE_INSTALLERS && mentionsSelf) {
-            return TamperDecision.Block("TIER_A", "Uninstall dialog blocked")
+            val isUninstall = combinedText.contains("uninstall") ||
+                combinedText.contains("remove") ||
+                combinedText.contains("delete")
+            if (isUninstall) {
+                return TamperDecision.Block("TIER_A", "Uninstall dialog blocked")
+            }
+            return TamperDecision.Allow
         }
         if (pkg == SETTINGS_PKG && mentionsSelf) {
             val isTamperPage = hasAny(combinedText, APP_TAMPER_KEYWORDS) ||

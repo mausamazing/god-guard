@@ -69,8 +69,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val aiRecommendation = MutableStateFlow<SafeLimitRecommendation?>(null)
     val statusMessage = MutableStateFlow<String?>(null)
 
+    val availableUpdate = MutableStateFlow<com.godguard.app.updater.AppReleaseInfo?>(null)
+    val updateChecking = MutableStateFlow(false)
+    val updateDownloading = MutableStateFlow(false)
+    val updateProgress = MutableStateFlow(0f)
+
     init {
         refreshDeviceState()
+        checkForUpdates(silent = true)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (updateChecking.value) return
+        updateChecking.value = true
+        viewModelScope.launch {
+            val res = com.godguard.app.updater.AppUpdater.fetchLatestRelease()
+            updateChecking.value = false
+            res.onSuccess { release ->
+                availableUpdate.value = release
+                if (!silent) {
+                    statusMessage.value = if (release != null) {
+                        "Update v${release.versionName} is ready!"
+                    } else {
+                        "You're on the latest version."
+                    }
+                }
+            }.onFailure {
+                if (!silent) {
+                    statusMessage.value = "Couldn't check for updates right now."
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val release = availableUpdate.value ?: return
+        if (updateDownloading.value) return
+        updateDownloading.value = true
+        updateProgress.value = 0f
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val downloadRes = com.godguard.app.updater.AppUpdater.downloadAndVerify(ctx, release) { p ->
+                updateProgress.value = p
+            }
+            updateDownloading.value = false
+            downloadRes.onSuccess { apkFile ->
+                com.godguard.app.updater.AppUpdater.launchInstaller(ctx, apkFile).onFailure { err ->
+                    statusMessage.value = err.message ?: "Could not open installer."
+                }
+            }.onFailure { err ->
+                statusMessage.value = err.message ?: "Update download failed."
+            }
+        }
     }
 
     fun refreshDeviceState() {
