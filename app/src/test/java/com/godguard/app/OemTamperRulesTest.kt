@@ -160,12 +160,12 @@ class OemTamperRulesTest {
     fun allowsActivatingDeviceAdminWhenNotYetEnabledButBlocksDeactivationOnceEnabled() {
         val activateScreen = WindowSnapshot(
             packageName = "com.android.settings",
-            className = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+            className = "com.samsung.android.settings.applications.specialaccess.SecDeviceAdminAdd",
             visibleTexts = listOf("Activate device admin app?", "God Guard", "Helps prevent accidental uninstallation of God Guard", "Activate", "Cancel")
         )
         assertEquals(
-            TamperDecision.Allow,
-            samsungRules.evaluate(activateScreen, tierBActive = false, maintenanceActive = false, deviceAdminEnabled = false)
+            TamperDecision.AllowSafeSettings,
+            samsungRules.evaluate(activateScreen, tierBActive = true, maintenanceActive = false, deviceAdminEnabled = false)
         )
 
         val deactivateScreen = WindowSnapshot(

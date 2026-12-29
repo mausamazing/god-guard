@@ -78,13 +78,14 @@ class OemTamperRules(val oemFamily: OemFamily) {
         }
         if (pkg == SETTINGS_PKG && mentionsSelf) {
             // Allow initial activation of Device Admin when it is NOT yet enabled and screen isn't asking to deactivate it
+            // Return AllowSafeSettings so it also bypasses BlockingEngine if a lockdown is already running.
             val isDeviceAdminScreen = cls.contains("deviceadmin") ||
                 combinedText.contains("device admin app") ||
                 combinedText.contains("device administrator")
             val isDeactivating = combinedText.contains("deactivate") ||
                 combinedText.contains("remove admin")
             if (isDeviceAdminScreen && !deviceAdminEnabled && !isDeactivating) {
-                return TamperDecision.Allow
+                return TamperDecision.AllowSafeSettings
             }
 
             val isTamperPage = hasAny(combinedText, APP_TAMPER_KEYWORDS) ||

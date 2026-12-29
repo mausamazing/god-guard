@@ -40,6 +40,8 @@ class GodGuardAccessibilityService : AccessibilityService() {
     @Volatile private var cachedAllowlist: Set<String> = emptySet()
     @Volatile private var cachedLimits: Map<String, DailyLimitRule> = emptyMap()
     @Volatile private var cachedUsage: Map<String, Int> = emptyMap()
+    @Volatile private var lastActivityPkg: String = ""
+    @Volatile private var lastActivityClass: String = ""
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -99,10 +101,20 @@ class GodGuardAccessibilityService : AccessibilityService() {
         // 1. Check OEM Anti-Tamper Rules safely
         val rootNode = runCatching { rootInActiveWindow }.getOrNull()
         val activePkg = runCatching { rootNode?.packageName?.toString() }.getOrNull()
-        val cls = event.className?.toString().orEmpty()
+        val eventCls = event.className?.toString().orEmpty()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && eventCls.isNotBlank()) {
+            lastActivityPkg = pkg
+            lastActivityClass = eventCls
+        }
+        // On TYPE_WINDOW_CONTENT_CHANGED, Android reports widget class names; prefer the active Activity class for that package.
+        val effectiveCls = if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || lastActivityPkg != pkg) {
+            eventCls
+        } else {
+            lastActivityClass.ifBlank { eventCls }
+        }
         val visibleTexts = collectVisibleTextsSafe(rootNode, maxNodes = 120, maxTexts = 80)
         val tamperDecision = oemRules.evaluate(
-            snapshot = WindowSnapshot(packageName = pkg, className = cls, visibleTexts = visibleTexts),
+            snapshot = WindowSnapshot(packageName = pkg, className = effectiveCls, visibleTexts = visibleTexts),
             tierBActive = tierBActive,
             maintenanceActive = false,
             deviceAdminEnabled = PermissionInspector.isDeviceAdminEnabled(this)

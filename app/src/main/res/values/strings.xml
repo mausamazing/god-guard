@@ -2,5 +2,5 @@
     <string name="app_name">God Guard</string>
     <string name="accessibility_service_label">God Guard Protection</string>
     <string name="accessibility_service_description">Blocks distracting apps during focus sessions and daily limits, and prevents accidental tampering with God Guard settings.</string>
-    <string name="device_admin_description">Helps prevent accidental uninstallation of God Guard while protection is active.</string>
+    <string name="device_admin_description">Helps prevent accidental removal of God Guard while protection is active.</string>
 </resources>
