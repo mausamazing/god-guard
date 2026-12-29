@@ -1,0 +1,79 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin(adminUid) {
+      return isSignedIn() && request.auth.uid == adminUid;
+    }
+
+    function isBoundDevice(adminUid, deviceId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/deviceBindings/$(request.auth.uid))
+        && get(/databases/$(database)/documents/deviceBindings/$(request.auth.uid)).data.adminUid == adminUid
+        && get(/databases/$(database)/documents/deviceBindings/$(request.auth.uid)).data.deviceId == deviceId;
+    }
+
+    // Device-to-Admin immutable binding created once by admin during setup
+    match /deviceBindings/{deviceUid} {
+      allow read: if isSignedIn() && request.auth.uid == deviceUid;
+      allow create: if isSignedIn() && isAdmin(request.resource.data.adminUid);
+      allow update, delete: if false;
+    }
+
+    match /admins/{adminUid} {
+      allow read, write: if isAdmin(adminUid);
+
+      match /devices/{deviceId} {
+        allow read: if isAdmin(adminUid) || isBoundDevice(adminUid, deviceId);
+        allow create, delete: if isAdmin(adminUid);
+        allow update: if isAdmin(adminUid) || (
+          isBoundDevice(adminUid, deviceId)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['lastSeenAt', 'protectionHealth', 'androidVersion', 'model', 'manufacturer', 'displayName'])
+        );
+
+        // Protected rules & passwords: Admin writes, Managed Device reads ONLY
+        match /config/{docId} {
+          allow read: if isAdmin(adminUid) || isBoundDevice(adminUid, deviceId);
+          allow write: if isAdmin(adminUid);
+        }
+
+        // App usage summary (labels, package names, minutes only - no personal content)
+        match /apps/{docId} {
+          allow read: if isAdmin(adminUid) || isBoundDevice(adminUid, deviceId);
+          allow write: if isAdmin(adminUid) || isBoundDevice(adminUid, deviceId);
+        }
+
+        // Tamper & override events: append-only for device, never deletable by device
+        match /events/{eventId} {
+          allow read: if isAdmin(adminUid);
+          allow create: if isAdmin(adminUid) || isBoundDevice(adminUid, deviceId);
+          allow update, delete: if isAdmin(adminUid);
+        }
+
+        // App / extra-time requests submitted by Managed Device
+        match /requests/{requestId} {
+          allow read: if isAdmin(adminUid) || isBoundDevice(adminUid, deviceId);
+          allow create: if isBoundDevice(adminUid, deviceId)
+            && request.resource.data.status == 'PENDING';
+          allow update, delete: if isAdmin(adminUid);
+        }
+
+        // Remote commands: Admin creates, Managed Device reads & acknowledges only
+        match /commands/{commandId} {
+          allow read: if isAdmin(adminUid) || isBoundDevice(adminUid, deviceId);
+          allow create, delete: if isAdmin(adminUid);
+          allow update: if isAdmin(adminUid) || (
+            isBoundDevice(adminUid, deviceId)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['acknowledged', 'acknowledgedAt', 'error'])
+          );
+        }
+      }
+    }
+  }
+}

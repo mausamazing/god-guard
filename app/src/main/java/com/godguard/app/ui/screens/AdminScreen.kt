@@ -1,0 +1,259 @@
+package com.godguard.app.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.godguard.app.ui.components.SectionHeader
+import com.godguard.app.ui.components.StatusPill
+import com.godguard.app.ui.viewmodel.AdminViewModel
+
+@Composable
+fun AdminScreen(adminViewModel: AdminViewModel) {
+    val isSignedIn by adminViewModel.isSignedIn.collectAsState()
+    val devices by adminViewModel.devices.collectAsState()
+    val selectedId by adminViewModel.selectedDeviceId.collectAsState()
+    val events by adminViewModel.events.collectAsState()
+    val requests by adminViewModel.requests.collectAsState()
+    val apps by adminViewModel.apps.collectAsState()
+    val allowlist by adminViewModel.allowlist.collectAsState()
+    val limits by adminViewModel.limits.collectAsState()
+    val feedback by adminViewModel.feedback.collectAsState()
+
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var newDisablePass by remember { mutableStateOf("") }
+    var newGodPass by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Admin Panel", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "Controls linked Managed Devices (like the Redmi 8). Your S25 Ultra's own locks stay strictly local.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        feedback?.let {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { adminViewModel.clearFeedback() }) { Text("OK") }
+                }
+            }
+        }
+
+        if (!adminViewModel.isConfigured) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Cloud Sync: Not configured yet", fontWeight = FontWeight.Bold)
+                    Text(
+                        "Follow docs/firebase-setup.md to create your free Firebase Spark project, drop google-services.json into app/, and rebuild.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            return@Column
+        }
+
+        if (!isSignedIn) {
+            Card {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text("Admin Email") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Admin Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Button(
+                        onClick = { adminViewModel.signIn(email, password) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Sign In as Admin") }
+                }
+            }
+            return@Column
+        }
+
+        SectionHeader("Managed Devices (${devices.size})") {
+            TextButton(onClick = { adminViewModel.signOut() }) { Text("Sign Out") }
+        }
+
+        if (devices.isEmpty()) {
+            Text("No Managed Devices bound yet. Set up the Redmi 8 using 'Set up as Managed Device'.", style = MaterialTheme.typography.bodySmall)
+            return@Column
+        }
+
+        devices.forEach { dev ->
+            val stale = (System.currentTimeMillis() - dev.lastSeenAtMillis) > 30 * 60_000L
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (dev.deviceId == selectedId) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
+                ),
+                onClick = { adminViewModel.selectDevice(dev.deviceId) }
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(dev.displayName, fontWeight = FontWeight.Bold)
+                        StatusPill(if (stale) "Offline >30m" else "Online", !stale && dev.health.coreHealthy)
+                    }
+                    Text("${dev.manufacturer} ${dev.model} • Android ${dev.androidVersion}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusPill("Access", dev.health.accessibility)
+                        StatusPill("Usage", dev.health.usageStats)
+                        StatusPill("Admin", dev.health.deviceAdmin)
+                    }
+                }
+            }
+        }
+
+        if (selectedId != null) {
+            SectionHeader("Remote Lockdown Control")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { adminViewModel.startRemoteLockdown(60) }, modifier = Modifier.weight(1f)) { Text("Lock 1h") }
+                Button(onClick = { adminViewModel.startRemoteLockdown(180) }, modifier = Modifier.weight(1f)) { Text("Lock 3h") }
+                OutlinedButton(onClick = { adminViewModel.endRemoteLockdown() }, modifier = Modifier.weight(1f)) { Text("End Lock") }
+            }
+
+            SectionHeader("Disabling & God Password Rotation")
+            Card {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newDisablePass,
+                        onValueChange = { newDisablePass = it },
+                        label = { Text("New Online Disabling Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Button(onClick = {
+                        adminViewModel.rotateDisablePassword(newDisablePass)
+                        newDisablePass = ""
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Rotate Disabling Password") }
+
+                    OutlinedTextField(
+                        value = newGodPass,
+                        onValueChange = { newGodPass = it },
+                        label = { Text("Rotate Offline God Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    OutlinedButton(onClick = {
+                        adminViewModel.rotateGodPassword(newGodPass)
+                        newGodPass = ""
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Update God Password") }
+                }
+            }
+
+            val pendingRequests = requests.filter { it.status == "PENDING" }
+            if (pendingRequests.isNotEmpty()) {
+                SectionHeader("Pending Requests (${pendingRequests.size})")
+                pendingRequests.forEach { req ->
+                    Card {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${req.type}: ${req.appLabel}", fontWeight = FontWeight.Medium)
+                            Text(req.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { adminViewModel.resolveRequest(req, true) }) { Text("Approve") }
+                                OutlinedButton(onClick = { adminViewModel.resolveRequest(req, false) }) { Text("Deny") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SectionHeader("Allowed Apps & Limits (${apps.size})")
+            val limitsMap = limits.associateBy { it.packageName }
+            apps.take(30).forEach { app ->
+                val allowed = app.packageName in allowlist
+                val limit = limitsMap[app.packageName]
+                Card {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(app.appLabel, fontWeight = FontWeight.Medium)
+                            Text(
+                                "${app.todayMinutes}m today • avg ${app.avgDailyMinutes}m" +
+                                    (if (limit != null) " • limit ${limit.limitMinutes}m" else ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = allowed, onCheckedChange = { adminViewModel.toggleRemoteAllowlist(app.packageName, it) })
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            SectionHeader("Alerts & Event Log")
+            events.take(15).forEach { ev ->
+                val isCritical = ev.type.name.contains("GOD_PASSWORD") || ev.type.name.contains("ACCESSIBILITY_DISABLED") || ev.type.name.contains("CLOCK")
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isCritical) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface
+                    )
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text(ev.type.name.replace("_", " "), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                        Text(ev.detail, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}

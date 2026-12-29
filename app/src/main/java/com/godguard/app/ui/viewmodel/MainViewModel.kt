@@ -1,0 +1,331 @@
+package com.godguard.app.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.godguard.app.GodGuardApp
+import com.godguard.app.ai.AiLimitsCoordinator
+import com.godguard.app.ai.GeminiClient
+import com.godguard.app.ai.RecommendedAppLimit
+import com.godguard.app.ai.SafeLimitRecommendation
+import com.godguard.app.engine.BlockingEngine
+import com.godguard.app.engine.FetchResult
+import com.godguard.app.engine.LimitEditResult
+import com.godguard.app.engine.MaintenanceAuthEngine
+import com.godguard.app.engine.MaintenanceAuthResult
+import com.godguard.app.engine.OnlinePasswordFetcher
+import com.godguard.app.model.AppUsageStat
+import com.godguard.app.model.DailyLimitRule
+import com.godguard.app.model.DeviceRole
+import com.godguard.app.model.EventType
+import com.godguard.app.model.LaunchableApp
+import com.godguard.app.model.LockdownState
+import com.godguard.app.model.MaintenanceWindow
+import com.godguard.app.model.ProtectionHealth
+import com.godguard.app.model.RemoteRequest
+import com.godguard.app.model.TamperEvent
+import com.godguard.app.security.PasswordHasher
+import com.godguard.app.sync.HeartbeatSyncWorker
+import com.godguard.app.system.AppCatalog
+import com.godguard.app.system.PermissionInspector
+import com.godguard.app.system.UsageTracker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as GodGuardApp
+    val prefs = app.securePrefs
+    val repo = app.repository
+    val remoteSync = app.remoteSync
+
+    val deviceRole = MutableStateFlow(prefs.deviceRole)
+    val health = MutableStateFlow(PermissionInspector.inspect(application))
+    val lockdownState = MutableStateFlow(prefs.lockdownState)
+    val maintenanceWindow = MutableStateFlow(prefs.maintenanceWindow)
+    val friendEnabled = MutableStateFlow(prefs.friendAccountabilityEnabled)
+    val installedApps = MutableStateFlow<List<LaunchableApp>>(emptyList())
+    val usageStats = MutableStateFlow<List<AppUsageStat>>(emptyList())
+    val todayUsage = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    val allowlistPackages: StateFlow<Set<String>> = repo.observeAllowlist()
+        .map { list -> list.map { it.packageName }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val dailyLimits: StateFlow<List<DailyLimitRule>> = repo.observeDailyLimits()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentEvents: StateFlow<List<TamperEvent>> = repo.observeEvents()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val aiLoading = MutableStateFlow(false)
+    val aiError = MutableStateFlow<String?>(null)
+    val aiRecommendation = MutableStateFlow<SafeLimitRecommendation?>(null)
+    val statusMessage = MutableStateFlow<String?>(null)
+
+    init {
+        refreshDeviceState()
+    }
+
+    fun refreshDeviceState() {
+        val ctx = getApplication<Application>()
+        health.value = PermissionInspector.inspect(ctx)
+        val now = System.currentTimeMillis()
+        val maint = prefs.maintenanceWindow
+        if (maint.active && now >= maint.expiresAtMillis) {
+            prefs.maintenanceWindow = maint.copy(active = false)
+        }
+        maintenanceWindow.value = prefs.maintenanceWindow
+
+        val lock = prefs.lockdownState
+        if (lock.active && now >= lock.endsAtMillis) {
+            prefs.lockdownState = lock.copy(active = false)
+        }
+        lockdownState.value = prefs.lockdownState
+        deviceRole.value = prefs.deviceRole
+        friendEnabled.value = prefs.friendAccountabilityEnabled
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val apps = AppCatalog.getLaunchableApps(ctx)
+            val usage = UsageTracker.getTodayUsageMinutes(ctx)
+            val weekly = UsageTracker.getSevenDayStats(ctx)
+            installedApps.value = apps
+            todayUsage.value = usage
+            usageStats.value = weekly
+            if (weekly.isNotEmpty()) repo.replaceUsageCache(weekly)
+        }
+    }
+
+    fun completeStandardSetup() {
+        prefs.deviceRole = DeviceRole.STANDARD_ADMIN
+        deviceRole.value = DeviceRole.STANDARD_ADMIN
+        HeartbeatSyncWorker.schedule(getApplication())
+    }
+
+    fun bindManagedDevice(
+        adminEmail: String,
+        adminPassword: String,
+        displayName: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = remoteSync.bindAsManagedDevice(adminEmail, adminPassword, displayName)
+            if (res.isSuccess) {
+                deviceRole.value = DeviceRole.MANAGED
+                HeartbeatSyncWorker.schedule(getApplication())
+                statusMessage.value = "Managed device connected."
+            }
+            onResult(res)
+        }
+    }
+
+    fun startLockdown(durationMinutes: Int) {
+        val now = System.currentTimeMillis()
+        val state = LockdownState(
+            active = true,
+            startedAtMillis = now,
+            endsAtMillis = now + durationMinutes * 60_000L,
+            startedBy = "device"
+        )
+        prefs.lockdownState = state
+        lockdownState.value = state
+        viewModelScope.launch {
+            repo.recordEvent(EventType.LOCKDOWN_STARTED, "Started ${durationMinutes}m lockdown")
+        }
+    }
+
+    fun toggleAllowlist(pkg: String, label: String, allowed: Boolean) {
+        val maintenanceActive = prefs.maintenanceWindow.isCurrentlyActive(System.currentTimeMillis())
+        val canEdit = BlockingEngine.canEditAllowlist(
+            role = prefs.deviceRole,
+            lockdownActive = prefs.lockdownState.active && System.currentTimeMillis() < prefs.lockdownState.endsAtMillis,
+            isAdminRemote = false,
+            maintenanceActive = maintenanceActive
+        )
+        if (!canEdit) {
+            statusMessage.value = if (prefs.deviceRole == DeviceRole.MANAGED) {
+                "Ask your admin or send a request to change allowed apps."
+            } else {
+                "Cannot change allowed apps during an active lockdown."
+            }
+            return
+        }
+        viewModelScope.launch {
+            repo.setAllowlisted(pkg, label, allowed)
+        }
+    }
+
+    fun editDailyLimit(pkg: String, label: String, newMinutes: Int?) {
+        viewModelScope.launch {
+            val existing = repo.getDailyLimit(pkg)
+            val maintenanceActive = prefs.maintenanceWindow.isCurrentlyActive(System.currentTimeMillis())
+            when (val res = BlockingEngine.applyLimitEdit(
+                existing = existing,
+                newLimitMinutes = newMinutes,
+                role = prefs.deviceRole,
+                isAdminRemote = false,
+                maintenanceActive = maintenanceActive,
+                packageName = pkg,
+                appLabel = label
+            )) {
+                is LimitEditResult.Immediate -> {
+                    repo.upsertDailyLimit(res.rule)
+                    statusMessage.value = "Limit set: $label (${res.rule.limitMinutes}m/day)"
+                }
+                is LimitEditResult.QueuedNextDay -> {
+                    repo.upsertDailyLimit(res.rule)
+                    statusMessage.value = if (res.rule.pendingRemove) {
+                        "Removal queued for tomorrow at midnight."
+                    } else {
+                        "Increase to ${res.rule.pendingLimitMinutes}m queued for midnight."
+                    }
+                }
+                LimitEditResult.Removed -> {
+                    repo.deleteDailyLimit(pkg)
+                    statusMessage.value = "Limit removed for $label."
+                }
+                LimitEditResult.RequiresAdminRequest -> {
+                    statusMessage.value = "Loosening limits requires an admin request."
+                }
+            }
+        }
+    }
+
+    fun submitManagedRequest(type: String, pkg: String, label: String, minutes: Int?, reason: String) {
+        viewModelScope.launch {
+            val req = RemoteRequest(
+                id = UUID.randomUUID().toString(),
+                type = type,
+                packageName = pkg,
+                appLabel = label,
+                requestedMinutes = minutes,
+                reason = reason.trim().ifBlank { "Study request" },
+                status = "PENDING",
+                createdAtMillis = System.currentTimeMillis()
+            )
+            repo.saveRequest(req)
+            val res = remoteSync.submitRequest(req)
+            statusMessage.value = if (res.isSuccess) "Request sent to your admin." else "Saved locally; will send when online."
+        }
+    }
+
+    fun analyzeWithGemini(apiKey: String, model: String, studyGoal: String) {
+        prefs.geminiApiKey = apiKey
+        prefs.geminiModel = model
+        prefs.studyGoal = studyGoal
+        aiLoading.value = true
+        aiError.value = null
+        viewModelScope.launch {
+            val stats = withContext(Dispatchers.IO) {
+                val fresh = UsageTracker.getSevenDayStats(getApplication())
+                if (fresh.isNotEmpty()) fresh else repo.getUsageCache()
+            }
+            val result = GeminiClient.requestSafeLimits(apiKey, model, stats, studyGoal)
+            aiLoading.value = false
+            result.onSuccess {
+                aiRecommendation.value = it
+            }.onFailure {
+                aiError.value = it.message ?: "Failed to analyze usage with Gemini."
+            }
+        }
+    }
+
+    fun applyAiLimits(items: List<RecommendedAppLimit>) {
+        viewModelScope.launch {
+            AiLimitsCoordinator.applyRecommendations(items, repo)
+            aiRecommendation.value = null
+            statusMessage.value = "AI safe limits applied and locked in."
+        }
+    }
+
+    fun updateFriendAccountability(enabled: Boolean, newPin: String?) {
+        val maintenanceActive = prefs.maintenanceWindow.isCurrentlyActive(System.currentTimeMillis())
+        val lockActive = prefs.lockdownState.active && System.currentTimeMillis() < prefs.lockdownState.endsAtMillis
+        val anyExhausted = dailyLimits.value.any { (todayUsage.value[it.packageName] ?: 0) >= it.limitMinutes }
+        if ((lockActive || anyExhausted) && !maintenanceActive) {
+            statusMessage.value = "Cannot change Friend Accountability while locked or a limit is exhausted."
+            return
+        }
+        if (enabled && !newPin.isNullOrBlank()) {
+            prefs.friendPinHash = PasswordHasher.hash(newPin.trim())
+        }
+        prefs.friendAccountabilityEnabled = enabled
+        friendEnabled.value = enabled
+        statusMessage.value = if (enabled) "Friend Accountability enabled." else "Friend Accountability disabled (Zero Early Exit)."
+    }
+
+    fun setLocalDisablePassword(newPassword: String) {
+        if (newPassword.length < 4) {
+            statusMessage.value = "Password must be at least 4 characters."
+            return
+        }
+        prefs.dynamicDisablePasswordHash = PasswordHasher.hash(newPassword.trim())
+        prefs.dynamicDisablePasswordVersion = prefs.dynamicDisablePasswordVersion + 1
+        statusMessage.value = "Disabling password updated."
+    }
+
+    fun setLocalGodPassword(newPassword: String) {
+        if (newPassword.length < 4) {
+            statusMessage.value = "God Password must be at least 4 characters."
+            return
+        }
+        prefs.godPasswordHash = PasswordHasher.hash(newPassword.trim())
+        statusMessage.value = "Offline God Password updated."
+    }
+
+    fun attemptMaintenanceUnlock(password: String, onResult: (MaintenanceAuthResult) -> Unit) {
+        viewModelScope.launch {
+            val fetcher = object : OnlinePasswordFetcher {
+                override suspend fun fetchDynamicPasswordHash(): FetchResult =
+                    remoteSync.fetchOnlineDisablePasswordHash()
+            }
+            val result = MaintenanceAuthEngine.attemptUnlock(
+                input = password,
+                isManagedOnlineMode = prefs.deviceRole == DeviceRole.MANAGED && remoteSync.isConfigured,
+                fetcher = fetcher,
+                localDynamicHash = prefs.dynamicDisablePasswordHash,
+                godHash = prefs.godPasswordHash,
+                nowWallMillis = System.currentTimeMillis()
+            )
+            if (result is MaintenanceAuthResult.Unlocked) {
+                prefs.maintenanceWindow = result.window
+                maintenanceWindow.value = result.window
+                val event = repo.recordEvent(
+                    result.eventType,
+                    if (result.eventType == EventType.GOD_PASSWORD_USED) {
+                        "Offline God Password used to open 15-min Maintenance Window"
+                    } else {
+                        "Disabling password used to open 15-min Maintenance Window"
+                    }
+                )
+                // Attempt immediate sync of high-priority event when possible
+                if (prefs.deviceRole == DeviceRole.MANAGED && remoteSync.isConfigured) {
+                    val synced = remoteSync.pushHeartbeatAndEvents(
+                        PermissionInspector.inspect(getApplication()),
+                        emptyList(),
+                        listOf(event)
+                    )
+                    synced.getOrNull()?.let { repo.markEventsSynced(it) }
+                }
+            }
+            onResult(result)
+        }
+    }
+
+    fun relockMaintenanceNow() {
+        val closed = MaintenanceWindow(false, 0L, false)
+        prefs.maintenanceWindow = closed
+        maintenanceWindow.value = closed
+        statusMessage.value = "Protection re-armed."
+    }
+
+    fun clearStatusMessage() {
+        statusMessage.value = null
+    }
+}
