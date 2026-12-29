@@ -97,7 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateChecking.value = true
         lastUpdateCheckMillis = System.currentTimeMillis()
         viewModelScope.launch {
-            val res = com.godguard.app.updater.AppUpdater.fetchLatestRelease()
+            val res = com.godguard.app.updater.AppUpdater.fetchLatestRelease(getApplication())
             updateChecking.value = false
             res.onSuccess { release ->
                 availableUpdate.value = release

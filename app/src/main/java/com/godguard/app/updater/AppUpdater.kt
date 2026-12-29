@@ -63,8 +63,8 @@ object AppUpdater {
         .followRedirects(true)
         .build()
 
-    suspend fun fetchLatestRelease(): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
-        if (!BuildConfig.FIREBASE_CONFIGURED) {
+    suspend fun fetchLatestRelease(context: Context): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
+        if (!com.godguard.app.sync.FirebaseProvider.hasGoogleServicesResource(context)) {
             return@withContext Result.success(null)
         }
         runCatching {
