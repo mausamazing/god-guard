@@ -26,6 +26,29 @@ class HeartbeatSyncWorker(
             AdbSelfHealWatchdog.ensureAccessibilityEnabled(applicationContext)
         }
 
+        // Lightweight daily AI check (strictly max 1 request per day per device to avoid overusing quota)
+        val todayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val apiKey = app.securePrefs.effectiveGeminiApiKey()
+        if (app.securePrefs.aiAutoMonitorEnabled &&
+            apiKey.isNotBlank() &&
+            app.securePrefs.lastAiAutoRunDateKey != todayKey
+        ) {
+            val stats = UsageTracker.getSevenDayStats(applicationContext)
+            if (stats.any { it.avgDailyMinutes > 0 || it.todayMinutes > 0 }) {
+                val aiRes = com.godguard.app.ai.GeminiClient.requestSafeLimits(
+                    apiKey = apiKey,
+                    model = app.securePrefs.geminiModel,
+                    stats = stats,
+                    studyGoal = app.securePrefs.studyGoal
+                )
+                aiRes.onSuccess { rec ->
+                    app.securePrefs.lastAiAutoRunDateKey = todayKey
+                    app.securePrefs.latestAiSummary = "${rec.summary} (Target: ${rec.targetTotalDailyMinutes}m/day)"
+                    // On first check with no rules yet, auto-apply is kept user-confirmed; just record summary.
+                }
+            }
+        }
+
         if (app.securePrefs.deviceRole == DeviceRole.MANAGED && app.remoteSync.isConfigured) {
             app.remoteSync.pullMissedConfigAndCommands()
             val health = PermissionInspector.inspect(applicationContext)

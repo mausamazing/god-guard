@@ -52,9 +52,31 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString(KEY_GEMINI_API_KEY, "") ?: ""
         set(value) = prefs.edit().putString(KEY_GEMINI_API_KEY, value.trim()).apply()
 
+    val hasBuiltInGeminiKey: Boolean
+        get() = com.godguard.app.BuildConfig.DEFAULT_GEMINI_API_KEY.isNotBlank()
+
+    fun effectiveGeminiApiKey(): String =
+        geminiApiKey.ifBlank { com.godguard.app.BuildConfig.DEFAULT_GEMINI_API_KEY }
+
     var geminiModel: String
-        get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+        get() {
+            val saved = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+            // Auto-migrate deprecated gemini-2.5-flash to gemini-3.5-flash-lite
+            return if (saved.isBlank() || saved == "gemini-2.5-flash") DEFAULT_GEMINI_MODEL else saved
+        }
         set(value) = prefs.edit().putString(KEY_GEMINI_MODEL, value.trim().ifEmpty { DEFAULT_GEMINI_MODEL }).apply()
+
+    var aiAutoMonitorEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AI_AUTO_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_AI_AUTO_ENABLED, value).apply()
+
+    var lastAiAutoRunDateKey: String
+        get() = prefs.getString(KEY_AI_LAST_RUN_DATE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_AI_LAST_RUN_DATE, value).apply()
+
+    var latestAiSummary: String
+        get() = prefs.getString(KEY_AI_LAST_SUMMARY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_AI_LAST_SUMMARY, value).apply()
 
     var studyGoal: String
         get() = prefs.getString(KEY_STUDY_GOAL, "Exam preparation — keep distracting apps strictly limited.")
@@ -144,7 +166,7 @@ class SecurePrefs(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
         private const val KEY_ROLE = "device_role"
         private const val KEY_DEVICE_ID = "device_id"
@@ -152,6 +174,9 @@ class SecurePrefs(context: Context) {
         private const val KEY_ADMIN_UID = "admin_uid"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_AI_AUTO_ENABLED = "ai_auto_enabled"
+        private const val KEY_AI_LAST_RUN_DATE = "ai_last_run_date"
+        private const val KEY_AI_LAST_SUMMARY = "ai_last_summary"
         private const val KEY_STUDY_GOAL = "study_goal"
         private const val KEY_FRIEND_ENABLED = "friend_enabled"
         private const val KEY_FRIEND_PIN_HASH = "friend_pin_hash"

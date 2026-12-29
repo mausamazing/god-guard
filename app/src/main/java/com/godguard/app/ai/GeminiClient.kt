@@ -92,9 +92,13 @@ object GeminiClient {
             })
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/${model.ifBlank { "gemini-2.5-flash" }}:generateContent?key=${apiKey.trim()}"
+        val safeModel = model.trim().ifBlank { "gemini-3.5-flash-lite" }
+            .takeIf { Regex("^[a-zA-Z0-9._-]+$").matches(it) }
+            ?: "gemini-3.5-flash-lite"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent"
         val request = Request.Builder()
             .url(url)
+            .addHeader("x-goog-api-key", apiKey.trim())
             .post(json.encodeToString(JsonObject.serializer(), requestBodyObj).toRequestBody(jsonMedia))
             .build()
 

@@ -289,8 +289,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun analyzeWithGemini(apiKey: String, model: String, studyGoal: String) {
-        prefs.geminiApiKey = apiKey
+    fun analyzeWithGemini(apiKeyOverride: String, model: String, studyGoal: String) {
+        if (apiKeyOverride.isNotBlank()) {
+            prefs.geminiApiKey = apiKeyOverride.trim()
+        }
+        val effectiveKey = prefs.effectiveGeminiApiKey()
         prefs.geminiModel = model
         prefs.studyGoal = studyGoal
         aiLoading.value = true
@@ -300,9 +303,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val fresh = UsageTracker.getSevenDayStats(getApplication())
                 if (fresh.isNotEmpty()) fresh else repo.getUsageCache()
             }
-            val result = GeminiClient.requestSafeLimits(apiKey, model, stats, studyGoal)
+            val result = GeminiClient.requestSafeLimits(effectiveKey, model, stats, studyGoal)
             aiLoading.value = false
             result.onSuccess {
+                prefs.latestAiSummary = "${it.summary} (Target: ${it.targetTotalDailyMinutes}m/day)"
+                prefs.lastAiAutoRunDateKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
                 aiRecommendation.value = it
             }.onFailure {
                 aiError.value = it.message ?: "Failed to analyze usage with Gemini."

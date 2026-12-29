@@ -16,6 +16,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.godguard.app.ui.components.SectionHeader
+import com.godguard.app.ui.components.StatusPill
 import com.godguard.app.ui.viewmodel.MainViewModel
 
 @Composable
@@ -37,9 +39,13 @@ fun AiLimitsScreen(viewModel: MainViewModel) {
     val error by viewModel.aiError.collectAsState()
     val recommendation by viewModel.aiRecommendation.collectAsState()
 
-    var apiKey by remember { mutableStateOf(viewModel.prefs.geminiApiKey) }
+    val hasBuiltIn = viewModel.prefs.hasBuiltInGeminiKey
+    var apiKeyOverride by remember { mutableStateOf(viewModel.prefs.geminiApiKey) }
     var model by remember { mutableStateOf(viewModel.prefs.geminiModel) }
     var goal by remember { mutableStateOf(viewModel.prefs.studyGoal) }
+    var autoEnabled by remember { mutableStateOf(viewModel.prefs.aiAutoMonitorEnabled) }
+    val lastSummary = viewModel.prefs.latestAiSummary
+    val canAnalyze = apiKeyOverride.isNotBlank() || hasBuiltIn
 
     Column(
         modifier = Modifier
@@ -50,15 +56,55 @@ fun AiLimitsScreen(viewModel: MainViewModel) {
     ) {
         Text("Gemini AI Safe Limits", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text(
-            "Analyzes only aggregated daily app usage minutes (no messages or personal content). Your API key stays encrypted on this phone.",
+            "Analyzes only aggregated daily app usage minutes (no messages or personal content).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Daily AI Monitoring", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Enabled by default — runs max once a day so quota is never overused.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = autoEnabled,
+                    onCheckedChange = {
+                        autoEnabled = it
+                        viewModel.prefs.aiAutoMonitorEnabled = it
+                    }
+                )
+            }
+        }
+
+        if (hasBuiltIn) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                StatusPill("AI Ready (Built-in)", true)
+                Text("No key entry needed.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        if (lastSummary.isNotBlank() && recommendation == null) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Latest Daily AI Note", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(lastSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
         OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            label = { Text("Gemini API Key") },
+            value = apiKeyOverride,
+            onValueChange = { apiKeyOverride = it },
+            label = { Text(if (hasBuiltIn) "Custom API Key (optional override)" else "Gemini API Key") },
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
@@ -79,8 +125,8 @@ fun AiLimitsScreen(viewModel: MainViewModel) {
         )
 
         Button(
-            enabled = !loading && apiKey.isNotBlank(),
-            onClick = { viewModel.analyzeWithGemini(apiKey, model, goal) },
+            enabled = !loading && canAnalyze,
+            onClick = { viewModel.analyzeWithGemini(apiKeyOverride, model, goal) },
             modifier = Modifier.fillMaxWidth()
         ) {
             if (loading) {

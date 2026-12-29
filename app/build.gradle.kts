@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +7,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+
+val localProps = Properties().apply {
+    val lpFile = rootProject.file("local.properties")
+    if (lpFile.exists()) lpFile.inputStream().use { load(it) }
+}
+val defaultGeminiKey = (localProps.getProperty("GEMINI_API_KEY") ?: "")
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 val hasGoogleServicesJson = file("google-services.json").exists()
 if (hasGoogleServicesJson) {
@@ -22,6 +32,7 @@ android {
         versionCode = 1
         versionName = "1.0.0"
         buildConfigField("boolean", "FIREBASE_CONFIGURED", hasGoogleServicesJson.toString())
+        buildConfigField("String", "DEFAULT_GEMINI_API_KEY", "\"$defaultGeminiKey\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
