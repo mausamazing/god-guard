@@ -9,6 +9,7 @@ data class ClockEvaluation(
 
 object ClockGuard {
     private const val MAX_ALLOWED_DRIFT_MILLIS = 15 * 60_000L // 15 minutes tolerance
+    private const val MAX_TRUSTED_REBOOT_JUMP_MILLIS = 3L * 24 * 60 * 60_000L // 3 days
 
     fun evaluate(
         lastWallMillis: Long,
@@ -37,6 +38,9 @@ object ClockGuard {
             if (drift > MAX_ALLOWED_DRIFT_MILLIS) {
                 return ClockEvaluation(shouldResetDaily = false, clockTampered = true)
             }
+        } else if (rebooted && wallDelta > MAX_TRUSTED_REBOOT_JUMP_MILLIS) {
+            // Guard against jump-forward + reboot spoofing daily rollover
+            return ClockEvaluation(shouldResetDaily = false, clockTampered = true)
         }
 
         val isNewDay = currentDateKey > lastResetDateKey

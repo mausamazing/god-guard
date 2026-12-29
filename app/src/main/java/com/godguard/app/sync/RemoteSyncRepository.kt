@@ -61,6 +61,7 @@ interface RemoteSyncRepository {
     ): Result<List<String>> // returns synced event IDs
 
     suspend fun fetchOnlineDisablePasswordHash(): FetchResult
+    suspend fun pullMissedConfigAndCommands(): Result<Unit>
     suspend fun submitRequest(request: RemoteRequest): Result<Unit>
 
     // Admin read/write operations

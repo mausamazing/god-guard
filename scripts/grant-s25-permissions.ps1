@@ -27,6 +27,7 @@ if ($devices -notmatch "\tdevice\b") {
 
 Write-Host "Granting optional self-heal permissions to $PackageName..." -ForegroundColor Cyan
 & $adb shell pm grant $PackageName android.permission.WRITE_SECURE_SETTINGS
+& $adb shell pm grant $PackageName android.permission.POST_NOTIFICATIONS 2>$null
 & $adb shell appops set $PackageName GET_USAGE_STATS allow
 & $adb shell appops set $PackageName SYSTEM_ALERT_WINDOW allow
 & $adb shell dumpsys deviceidle whitelist +$PackageName

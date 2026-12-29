@@ -48,6 +48,7 @@ class FirebaseRemoteSyncRepository(
     private val auth: FirebaseAuth get() = FirebaseAuth.getInstance()
     private val db: FirebaseFirestore get() = FirebaseFirestore.getInstance()
     private val listeners = mutableListOf<ListenerRegistration>()
+    private val processedCommandIds = mutableSetOf<String>()
     private val json = Json { ignoreUnknownKeys = true }
 
     override val isConfigured: Boolean = true
@@ -92,30 +93,47 @@ class FirebaseRemoteSyncRepository(
         try {
             val adminUid = adminAuth.signInWithEmailAndPassword(adminEmail.trim(), adminPassword).await().user?.uid
                 ?: throw IllegalStateException("Admin login failed.")
+            // Persist deviceId BEFORE writing immutable deviceBindings so retries reuse the same UUID.
             val deviceId = securePrefs.deviceId.ifBlank { UUID.randomUUID().toString() }
-
-            adminDb.collection("deviceBindings").document(deviceUid)
-                .set(mapOf("adminUid" to adminUid, "deviceId" to deviceId))
-                .await()
+            securePrefs.deviceId = deviceId
+            securePrefs.adminUid = adminUid
 
             val health = PermissionInspector.inspect(context)
-            adminDb.collection("admins").document(adminUid)
-                .collection("devices").document(deviceId)
-                .set(
-                    mapOf(
-                        "deviceUid" to deviceUid,
-                        "displayName" to displayName.ifBlank { Build.MODEL },
-                        "model" to Build.MODEL,
-                        "androidVersion" to Build.VERSION.RELEASE,
-                        "manufacturer" to Build.MANUFACTURER,
-                        "lastSeenAt" to System.currentTimeMillis(),
-                        "protectionHealth" to healthToMap(health)
-                    ),
-                    SetOptions.merge()
-                ).await()
+            val currentAllow = repository.getAllowlistPackages().toList()
+            val currentLimits = repository.getDailyLimitsMap().values.map {
+                mapOf("packageName" to it.packageName, "appLabel" to it.appLabel, "limitMinutes" to it.limitMinutes)
+            }
+            val batch = adminDb.batch()
+            batch.set(
+                adminDb.collection("deviceBindings").document(deviceUid),
+                mapOf("adminUid" to adminUid, "deviceId" to deviceId)
+            )
+            batch.set(
+                adminDb.collection("admins").document(adminUid).collection("devices").document(deviceId),
+                mapOf(
+                    "deviceUid" to deviceUid,
+                    "displayName" to displayName.ifBlank { Build.MODEL },
+                    "model" to Build.MODEL,
+                    "androidVersion" to Build.VERSION.RELEASE,
+                    "manufacturer" to Build.MANUFACTURER,
+                    "lastSeenAt" to System.currentTimeMillis(),
+                    "protectionHealth" to healthToMap(health)
+                ),
+                SetOptions.merge()
+            )
+            batch.set(
+                adminDb.collection("admins").document(adminUid).collection("devices").document(deviceId)
+                    .collection("config").document("current"),
+                mapOf(
+                    "allowlist" to currentAllow,
+                    "dailyLimits" to currentLimits,
+                    "updatedAt" to System.currentTimeMillis(),
+                    "updatedBy" to "setup"
+                ),
+                SetOptions.merge()
+            )
+            batch.commit().await()
 
-            securePrefs.adminUid = adminUid
-            securePrefs.deviceId = deviceId
             securePrefs.deviceDisplayName = displayName.ifBlank { Build.MODEL }
             securePrefs.deviceRole = DeviceRole.MANAGED
         } finally {
@@ -194,6 +212,13 @@ class FirebaseRemoteSyncRepository(
                     if (!gHash.isNullOrBlank() && !gSalt.isNullOrBlank()) {
                         target.setGodPasswordHash(HashedSecret(gHash, gSalt))
                     }
+                    val fEnabled = snap.getBoolean("friendAccountabilityEnabled")
+                    val fHash = snap.getString("friendPinHash")
+                    val fSalt = snap.getString("friendPinSalt")
+                    if (fEnabled != null) {
+                        val pin = if (!fHash.isNullOrBlank() && !fSalt.isNullOrBlank()) HashedSecret(fHash, fSalt) else null
+                        target.setFriendPin(fEnabled, pin)
+                    }
                     @Suppress("UNCHECKED_CAST")
                     val rawLimits = snap.get("dailyLimits") as? List<Map<String, Any>>
                     if (rawLimits != null) {
@@ -208,12 +233,14 @@ class FirebaseRemoteSyncRepository(
                 }
             }
 
-        // Listen for queued unacknowledged commands
+        // Listen for queued unacknowledged commands (deduped by ID)
         listeners += deviceRef.collection("commands")
             .whereEqualTo("acknowledged", false)
             .addSnapshotListener { query, _ ->
                 if (query == null) return@addSnapshotListener
                 for (doc in query.documents) {
+                    val alreadySeen = synchronized(processedCommandIds) { !processedCommandIds.add(doc.id) }
+                    if (alreadySeen) continue
                     val cmd = RemoteCommand(
                         id = doc.id,
                         type = doc.getString("type") ?: continue,
@@ -222,13 +249,17 @@ class FirebaseRemoteSyncRepository(
                     )
                     scope.launch {
                         val res = RemoteCommandHandler.apply(cmd, target)
-                        doc.reference.update(
-                            mapOf(
-                                "acknowledged" to true,
-                                "acknowledgedAt" to System.currentTimeMillis(),
-                                "error" to (res.exceptionOrNull()?.message ?: "")
-                            )
-                        )
+                        runCatching {
+                            doc.reference.update(
+                                mapOf(
+                                    "acknowledged" to true,
+                                    "acknowledgedAt" to System.currentTimeMillis(),
+                                    "error" to (res.exceptionOrNull()?.message ?: "")
+                                )
+                            ).await()
+                        }.onFailure {
+                            synchronized(processedCommandIds) { processedCommandIds.remove(doc.id) }
+                        }
                     }
                 }
             }
@@ -278,17 +309,85 @@ class FirebaseRemoteSyncRepository(
 
         val syncedIds = mutableListOf<String>()
         for (ev in unsyncedEvents) {
-            deviceRef.collection("events").document(ev.id)
-                .set(
-                    mapOf(
-                        "type" to ev.type.name,
-                        "detail" to ev.detail,
-                        "timestampMillis" to ev.timestampMillis
-                    )
-                ).await()
-            syncedIds.add(ev.id)
+            try {
+                deviceRef.collection("events").document(ev.id)
+                    .set(
+                        mapOf(
+                            "type" to ev.type.name,
+                            "detail" to ev.detail,
+                            "timestampMillis" to ev.timestampMillis
+                        )
+                    ).await()
+                syncedIds.add(ev.id)
+            } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                // Append-only rules deny re-writing an already-uploaded event ID; treat as already synced so queue never stalls!
+                if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                    e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.ALREADY_EXISTS
+                ) {
+                    syncedIds.add(ev.id)
+                }
+            }
         }
         syncedIds
+    }
+
+    override suspend fun pullMissedConfigAndCommands(): Result<Unit> = runCatching {
+        val adminUid = securePrefs.adminUid
+        val deviceId = securePrefs.deviceId
+        if (adminUid.isBlank() || deviceId.isBlank()) return@runCatching
+        val deviceRef = deviceDocRef(adminUid, deviceId)
+        val target = commandTarget()
+
+        val snap = deviceRef.collection("config").document("current").get(Source.SERVER).await()
+        if (snap.exists()) {
+            @Suppress("UNCHECKED_CAST")
+            val allow = (snap.get("allowlist") as? List<String>)?.toSet()
+            if (allow != null) target.replaceAllowlist(allow)
+            val dHash = snap.getString("disablePasswordHash")
+            val dSalt = snap.getString("disablePasswordSalt")
+            val dVer = snap.getLong("disablePasswordVersion")?.toInt() ?: 0
+            if (!dHash.isNullOrBlank() && !dSalt.isNullOrBlank()) {
+                target.setDisablePasswordHash(HashedSecret(dHash, dSalt), dVer)
+            }
+            val gHash = snap.getString("godPasswordHash")
+            val gSalt = snap.getString("godPasswordSalt")
+            if (!gHash.isNullOrBlank() && !gSalt.isNullOrBlank()) {
+                target.setGodPasswordHash(HashedSecret(gHash, gSalt))
+            }
+            @Suppress("UNCHECKED_CAST")
+            val rawLimits = snap.get("dailyLimits") as? List<Map<String, Any>>
+            if (rawLimits != null) {
+                val parsed = rawLimits.mapNotNull { m ->
+                    val pkg = m["packageName"] as? String ?: return@mapNotNull null
+                    val lbl = m["appLabel"] as? String ?: pkg
+                    val min = (m["limitMinutes"] as? Number)?.toInt() ?: return@mapNotNull null
+                    DailyLimitRule(pkg, lbl, min, null, false, "admin")
+                }
+                target.replaceDailyLimits(parsed)
+            }
+        }
+
+        val cmds = deviceRef.collection("commands").whereEqualTo("acknowledged", false).get(Source.SERVER).await()
+        for (doc in cmds.documents) {
+            val alreadySeen = synchronized(processedCommandIds) { !processedCommandIds.add(doc.id) }
+            if (alreadySeen) continue
+            val cmd = RemoteCommand(
+                id = doc.id,
+                type = doc.getString("type") ?: continue,
+                payloadJson = doc.getString("payloadJson") ?: "{}",
+                createdAtMillis = doc.getLong("createdAtMillis") ?: 0L
+            )
+            val res = RemoteCommandHandler.apply(cmd, target)
+            runCatching {
+                doc.reference.update(
+                    mapOf(
+                        "acknowledged" to true,
+                        "acknowledgedAt" to System.currentTimeMillis(),
+                        "error" to (res.exceptionOrNull()?.message ?: "")
+                    )
+                ).await()
+            }
+        }
     }
 
     override suspend fun fetchOnlineDisablePasswordHash(): FetchResult {
@@ -548,32 +647,37 @@ class FirebaseRemoteSyncRepository(
     override suspend fun resolveRequest(deviceId: String, request: RemoteRequest, approved: Boolean): Result<Unit> = runCatching {
         val adminUid = securePrefs.adminUid.ifBlank { auth.currentUser?.uid.orEmpty() }
         val deviceRef = deviceDocRef(adminUid, deviceId)
-        deviceRef.collection("requests").document(request.id)
-            .update(mapOf("status" to if (approved) "APPROVED" else "DENIED", "resolvedAt" to System.currentTimeMillis()))
-            .await()
         if (approved) {
             val configSnap = deviceRef.collection("config").document("current").get().await()
             if (request.type == "ALLOW_APP") {
                 @Suppress("UNCHECKED_CAST")
                 val allow = (configSnap.get("allowlist") as? List<String>)?.toMutableSet() ?: mutableSetOf()
                 allow.add(request.packageName)
-                updateRemoteAllowlist(deviceId, allow)
+                updateRemoteAllowlist(deviceId, allow).getOrThrow()
             } else if (request.type == "EXTRA_TIME" && request.requestedMinutes != null) {
                 @Suppress("UNCHECKED_CAST")
                 val raw = (configSnap.get("dailyLimits") as? List<Map<String, Any>>).orEmpty()
+                var found = false
                 val updated = raw.map { m ->
                     val pkg = m["packageName"] as? String ?: ""
                     val lbl = m["appLabel"] as? String ?: pkg
                     val min = (m["limitMinutes"] as? Number)?.toInt() ?: 30
                     if (pkg == request.packageName) {
+                        found = true
                         DailyLimitRule(pkg, lbl, request.requestedMinutes, null, false, "admin")
                     } else {
                         DailyLimitRule(pkg, lbl, min, null, false, "admin")
                     }
+                }.toMutableList()
+                if (!found) {
+                    updated.add(DailyLimitRule(request.packageName, request.appLabel, request.requestedMinutes, null, false, "admin"))
                 }
-                updateRemoteDailyLimits(deviceId, updated)
+                updateRemoteDailyLimits(deviceId, updated).getOrThrow()
             }
         }
+        deviceRef.collection("requests").document(request.id)
+            .update(mapOf("status" to if (approved) "APPROVED" else "DENIED", "resolvedAt" to System.currentTimeMillis()))
+            .await()
     }
 
     private fun healthToMap(h: ProtectionHealth) = mapOf(

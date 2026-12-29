@@ -27,6 +27,7 @@ class HeartbeatSyncWorker(
         }
 
         if (app.securePrefs.deviceRole == DeviceRole.MANAGED && app.remoteSync.isConfigured) {
+            app.remoteSync.pullMissedConfigAndCommands()
             val health = PermissionInspector.inspect(applicationContext)
             val apps = UsageTracker.getSevenDayStats(applicationContext)
             val unsynced = app.repository.getUnsyncedEvents()

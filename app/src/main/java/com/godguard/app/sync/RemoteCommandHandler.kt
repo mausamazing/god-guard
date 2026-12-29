@@ -79,10 +79,12 @@ object RemoteCommandHandler {
             }
             "ROTATE_DISABLE_PASSWORD" -> {
                 val payload = json.decodeFromString(PasswordHashPayload.serializer(), command.payloadJson)
+                require(payload.hashHex.isNotBlank() && payload.saltHex.isNotBlank()) { "Blank disabling password hash." }
                 target.setDisablePasswordHash(HashedSecret(payload.hashHex, payload.saltHex), payload.version)
             }
             "SET_GOD_PASSWORD" -> {
                 val payload = json.decodeFromString(PasswordHashPayload.serializer(), command.payloadJson)
+                require(payload.hashHex.isNotBlank() && payload.saltHex.isNotBlank()) { "Blank God Password hash." }
                 target.setGodPasswordHash(HashedSecret(payload.hashHex, payload.saltHex))
             }
             "SET_FRIEND_PIN" -> {

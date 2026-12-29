@@ -203,7 +203,10 @@ fun AdminScreen(adminViewModel: AdminViewModel) {
                 pendingRequests.forEach { req ->
                     Card {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${req.type}: ${req.appLabel}", fontWeight = FontWeight.Medium)
+                            val reqTitle = if (req.requestedMinutes != null) {
+                                "${req.type}: ${req.appLabel} (${req.requestedMinutes}m)"
+                            } else "${req.type}: ${req.appLabel}"
+                            Text(reqTitle, fontWeight = FontWeight.Medium)
                             Text(req.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { adminViewModel.resolveRequest(req, true) }) { Text("Approve") }
@@ -242,7 +245,10 @@ fun AdminScreen(adminViewModel: AdminViewModel) {
             Spacer(Modifier.height(4.dp))
             SectionHeader("Alerts & Event Log")
             events.take(15).forEach { ev ->
-                val isCritical = ev.type.name.contains("GOD_PASSWORD") || ev.type.name.contains("ACCESSIBILITY_DISABLED") || ev.type.name.contains("CLOCK")
+                val isCritical = ev.type.name.contains("GOD_PASSWORD") ||
+                    ev.type.name.contains("ACCESSIBILITY_DISABLED") ||
+                    ev.type.name.contains("CLOCK") ||
+                    ev.type.name.contains("EMERGENCY_UNLOCK")
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = if (isCritical) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface

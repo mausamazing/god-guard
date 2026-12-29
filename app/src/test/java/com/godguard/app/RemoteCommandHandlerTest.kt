@@ -71,4 +71,13 @@ class RemoteCommandHandlerTest {
         val unknown = RemoteCommand("c5", "UNKNOWN_OP", "{}", 300L)
         assertTrue(RemoteCommandHandler.apply(unknown, target).isFailure)
     }
+
+    @Test
+    fun rejectsBlankPasswordHashCommands() = kotlinx.coroutines.test.runTest {
+        val target = FakeTarget()
+        val blankDisable = RemoteCommand("c6", "ROTATE_DISABLE_PASSWORD", """{"hashHex":"","saltHex":"","version":3}""", 300L)
+        val blankGod = RemoteCommand("c7", "SET_GOD_PASSWORD", """{"hashHex":" ","saltHex":"def"}""", 400L)
+        assertTrue(RemoteCommandHandler.apply(blankDisable, target).isFailure)
+        assertTrue(RemoteCommandHandler.apply(blankGod, target).isFailure)
+    }
 }

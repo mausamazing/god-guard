@@ -36,6 +36,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
     private var devicesJob: Job? = null
     private var detailsJob: Job? = null
+    private val alertedEventIds = mutableSetOf<String>()
 
     init {
         if (sync.isConfigured && sync.isAdminSignedIn) {
@@ -85,18 +86,19 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             launch {
                 sync.observeDeviceEvents(deviceId).collect { list ->
                     events.value = list
-                    val newest = list.firstOrNull()
-                    if (newest != null &&
-                        AdminAlertNotifier.isHighPriority(newest.type) &&
-                        newest.id != prefs.lastAlertedEventId
-                    ) {
-                        prefs.lastAlertedEventId = newest.id
-                        AdminAlertNotifier.showAlert(
-                            getApplication(),
-                            "God Guard Alert: ${newest.type.name}",
-                            newest.detail,
-                            newest.id.hashCode()
-                        )
+                    for (ev in list.take(10)) {
+                        if (AdminAlertNotifier.isHighPriority(ev.type) &&
+                            ev.id != prefs.lastAlertedEventId &&
+                            alertedEventIds.add(ev.id)
+                        ) {
+                            prefs.lastAlertedEventId = ev.id
+                            AdminAlertNotifier.showAlert(
+                                getApplication(),
+                                "God Guard Alert: ${ev.type.name}",
+                                ev.detail,
+                                ev.id.hashCode()
+                            )
+                        }
                     }
                 }
             }

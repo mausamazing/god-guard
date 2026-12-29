@@ -28,6 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.Manifest
+import android.os.Build
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +56,7 @@ fun SetupScreen(viewModel: MainViewModel) {
     var deviceName by remember { mutableStateOf("Redmi 8") }
     var bindError by remember { mutableStateOf<String?>(null) }
     var binding by remember { mutableStateOf(false) }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -128,7 +133,12 @@ fun SetupScreen(viewModel: MainViewModel) {
         Spacer(Modifier.height(4.dp))
         SectionHeader("Choose Device Role")
         Button(
-            onClick = { viewModel.completeStandardSetup() },
+            onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                viewModel.completeStandardSetup()
+            },
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("This is my phone (Standard / Admin)")

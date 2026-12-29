@@ -88,9 +88,9 @@ class OemTamperRulesTest {
         val sound = WindowSnapshot("com.android.settings", "com.android.settings.SoundSettings", listOf("Sound and vibration"))
         val ownOverlay = WindowSnapshot("com.godguard.app", "com.godguard.app.system.BlockOverlayActivity", listOf("God Guard", "Force stop", "Clear data"))
 
-        assertEquals(TamperDecision.Allow, samsungRules.evaluate(wifi, tierBActive = true, maintenanceActive = false))
-        assertEquals(TamperDecision.Allow, samsungRules.evaluate(display, tierBActive = true, maintenanceActive = false))
-        assertEquals(TamperDecision.Allow, samsungRules.evaluate(sound, tierBActive = true, maintenanceActive = false))
+        assertEquals(TamperDecision.AllowSafeSettings, samsungRules.evaluate(wifi, tierBActive = true, maintenanceActive = false))
+        assertEquals(TamperDecision.AllowSafeSettings, samsungRules.evaluate(display, tierBActive = true, maintenanceActive = false))
+        assertEquals(TamperDecision.AllowSafeSettings, samsungRules.evaluate(sound, tierBActive = true, maintenanceActive = false))
         assertEquals(TamperDecision.Allow, samsungRules.evaluate(ownOverlay, tierBActive = true, maintenanceActive = false))
     }
 
@@ -110,5 +110,32 @@ class OemTamperRulesTest {
         assertTrue(debouncer.shouldTrigger("settings:appinfo", nowElapsedMillis = 1_000L))
         assertFalse(debouncer.shouldTrigger("settings:appinfo", nowElapsedMillis = 1_250L))
         assertTrue(debouncer.shouldTrigger("settings:appinfo", nowElapsedMillis = 1_400L))
+    }
+
+    @Test
+    fun blocksOneUiSubSettingsAccessibilityAndDeviceAdminToggles() {
+        val accessibilitySub = WindowSnapshot(
+            packageName = "com.android.settings",
+            className = "com.android.settings.SubSettings",
+            visibleTexts = listOf("Installed apps", "God Guard Protection", "On", "Off")
+        )
+        assertTrue(samsungRules.evaluate(accessibilitySub, tierBActive = false, maintenanceActive = false) is TamperDecision.Block)
+
+        val adminSub = WindowSnapshot(
+            packageName = "com.android.settings",
+            className = "com.android.settings.SubSettings",
+            visibleTexts = listOf("Device admin apps", "God Guard", "Deactivate")
+        )
+        assertTrue(samsungRules.evaluate(adminSub, tierBActive = false, maintenanceActive = false) is TamperDecision.Block)
+    }
+
+    @Test
+    fun allowsTopLevelSettingsHomepageEvenWhenDeveloperOptionsRowVisible() {
+        val dashboard = WindowSnapshot(
+            packageName = "com.android.settings",
+            className = "com.android.settings.homepage.SettingsHomepageActivity",
+            visibleTexts = listOf("Settings", "Connections", "Display", "Developer options", "About phone")
+        )
+        assertEquals(TamperDecision.Allow, samsungRules.evaluate(dashboard, tierBActive = true, maintenanceActive = false))
     }
 }

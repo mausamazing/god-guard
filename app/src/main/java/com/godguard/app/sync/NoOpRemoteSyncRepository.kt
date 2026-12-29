@@ -24,6 +24,7 @@ class NoOpRemoteSyncRepository : RemoteSyncRepository {
     override fun stopManagedRealtimeSync() = Unit
     override suspend fun pushHeartbeatAndEvents(health: ProtectionHealth, apps: List<AppUsageStat>, unsyncedEvents: List<TamperEvent>): Result<List<String>> = Result.success(emptyList())
     override suspend fun fetchOnlineDisablePasswordHash(): FetchResult = FetchResult.NotConfigured
+    override suspend fun pullMissedConfigAndCommands(): Result<Unit> = Result.success(Unit)
     override suspend fun submitRequest(request: RemoteRequest): Result<Unit> = Result.failure(notConfigured)
 
     override fun observeManagedDevices(): Flow<List<ManagedDeviceSummary>> = flowOf(emptyList())

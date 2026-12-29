@@ -24,7 +24,7 @@ class GodGuardApp : Application() {
     lateinit var remoteSync: RemoteSyncRepository
         private set
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()

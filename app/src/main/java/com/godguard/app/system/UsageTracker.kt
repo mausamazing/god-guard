@@ -1,5 +1,6 @@
 package com.godguard.app.system
 
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import com.godguard.app.model.AppUsageStat
@@ -20,14 +21,34 @@ object UsageTracker {
         val end = System.currentTimeMillis()
         if (end <= start) return emptyMap()
 
-        val totals = mutableMapOf<String, Long>()
-        val stats = runCatching { usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end) }.getOrNull().orEmpty()
-        for (stat in stats) {
-            if (stat.totalTimeInForeground > 0L && stat.lastTimeUsed >= start) {
-                totals[stat.packageName] = (totals[stat.packageName] ?: 0L) + stat.totalTimeInForeground
+        // Use exact event stream from local midnight to now so prior-day buckets never leak across midnight.
+        val totalsMs = mutableMapOf<String, Long>()
+        val openSince = mutableMapOf<String, Long>()
+        val event = UsageEvents.Event()
+        val events = runCatching { usm.queryEvents(start, end) }.getOrNull() ?: return emptyMap()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: continue
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    openSince[pkg] = event.timeStamp
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val started = openSince.remove(pkg)
+                    if (started != null && event.timeStamp > started) {
+                        totalsMs[pkg] = (totalsMs[pkg] ?: 0L) + (event.timeStamp - started)
+                    }
+                }
             }
         }
-        return totals.mapValues { (_, ms) -> (ms / 60_000L).toInt() }
+        // Account for an app currently in the foreground right now
+        openSince.forEach { (pkg, started) ->
+            if (end > started) {
+                totalsMs[pkg] = (totalsMs[pkg] ?: 0L) + (end - started)
+            }
+        }
+        return totalsMs.mapValues { (_, ms) -> (ms / 60_000L).toInt() }
     }
 
     fun getSevenDayStats(context: Context): List<AppUsageStat> {
@@ -52,7 +73,7 @@ object UsageTracker {
                 packageName = pkg,
                 appLabel = app.label,
                 todayMinutes = todayMinutes[pkg] ?: 0,
-                avgDailyMinutes = maxOf(avgMin, (todayMinutes[pkg] ?: 0) / 7)
+                avgDailyMinutes = avgMin
             )
         }.sortedByDescending { maxOf(it.avgDailyMinutes, it.todayMinutes) }
     }

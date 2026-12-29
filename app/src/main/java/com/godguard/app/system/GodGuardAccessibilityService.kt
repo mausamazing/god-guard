@@ -13,7 +13,9 @@ import com.godguard.app.engine.BounceDebouncer
 import com.godguard.app.engine.ClockGuard
 import com.godguard.app.engine.OemFamily
 import com.godguard.app.engine.OemTamperRules
+import com.godguard.app.engine.TamperDecision
 import com.godguard.app.engine.WindowSnapshot
+import com.godguard.app.model.DailyLimitRule
 import com.godguard.app.model.DeviceRole
 import com.godguard.app.model.EventType
 import com.godguard.app.sync.HeartbeatSyncWorker
@@ -33,11 +35,11 @@ class GodGuardAccessibilityService : AccessibilityService() {
     private val debouncer = BounceDebouncer(cooldownMillis = 400L)
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-    private var lastCacheRefreshElapsed = 0L
-    private var cachedEssential: Set<String> = emptySet()
-    private var cachedAllowlist: Set<String> = emptySet()
-    private var cachedLimits: Map<String, com.godguard.app.model.DailyLimitRule> = emptyMap()
-    private var cachedUsage: Map<String, Int> = emptyMap()
+    @Volatile private var lastCacheRefreshElapsed = 0L
+    @Volatile private var cachedEssential: Set<String> = emptySet()
+    @Volatile private var cachedAllowlist: Set<String> = emptySet()
+    @Volatile private var cachedLimits: Map<String, DailyLimitRule> = emptyMap()
+    @Volatile private var cachedUsage: Map<String, Int> = emptyMap()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -46,7 +48,7 @@ class GodGuardAccessibilityService : AccessibilityService() {
         refreshCaches(force = true)
         HeartbeatSyncWorker.schedule(this)
         if (app.securePrefs.deviceRole == DeviceRole.MANAGED) {
-            app.remoteSync.startManagedRealtimeSync(scope)
+            app.remoteSync.startManagedRealtimeSync(app.appScope)
         }
     }
 
@@ -59,7 +61,6 @@ class GodGuardAccessibilityService : AccessibilityService() {
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
 
-        // Run periodic cache refresh + clock spoof check
         if (nowElapsed - lastCacheRefreshElapsed > 5_000L) {
             refreshCaches(force = false)
             checkClockRollover(app, nowWall, nowElapsed)
@@ -72,12 +73,22 @@ class GodGuardAccessibilityService : AccessibilityService() {
         }
         if (maintenanceActive) return
 
-        // Expire completed lockdown cleanly
+        // Expire completed lockdown cleanly only when wall clock has not been tampered backward/forward
         var lockdown = app.securePrefs.lockdownState
         if (lockdown.active && nowWall >= lockdown.endsAtMillis) {
-            lockdown = lockdown.copy(active = false)
-            app.securePrefs.lockdownState = lockdown
-            scope.launch { app.repository.recordEvent(EventType.LOCKDOWN_ENDED, "Lockdown finished normally") }
+            val clockCheck = ClockGuard.evaluate(
+                lastWallMillis = app.securePrefs.lastWallMillis,
+                lastElapsedMillis = app.securePrefs.lastElapsedMillis,
+                lastResetDateKey = app.securePrefs.lastResetDateKey,
+                nowWallMillis = nowWall,
+                nowElapsedMillis = nowElapsed,
+                currentDateKey = dateFormat.format(Date(nowWall))
+            )
+            if (!clockCheck.clockTampered) {
+                lockdown = lockdown.copy(active = false)
+                app.securePrefs.lockdownState = lockdown
+                scope.launch { app.repository.recordEvent(EventType.LOCKDOWN_ENDED, "Lockdown finished normally") }
+            }
         }
 
         val anyLimitExhausted = cachedLimits.values.any { rule ->
@@ -85,27 +96,40 @@ class GodGuardAccessibilityService : AccessibilityService() {
         }
         val tierBActive = lockdown.active || anyLimitExhausted
 
-        // 1. Check OEM Anti-Tamper Rules
+        // 1. Check OEM Anti-Tamper Rules safely
+        val rootNode = runCatching { rootInActiveWindow }.getOrNull()
+        val activePkg = runCatching { rootNode?.packageName?.toString() }.getOrNull()
         val cls = event.className?.toString().orEmpty()
-        val visibleTexts = collectVisibleTexts(rootInActiveWindow, limit = 80)
+        val visibleTexts = collectVisibleTextsSafe(rootNode, maxNodes = 120, maxTexts = 80)
         val tamperDecision = oemRules.evaluate(
             snapshot = WindowSnapshot(packageName = pkg, className = cls, visibleTexts = visibleTexts),
             tierBActive = tierBActive,
             maintenanceActive = false
         )
-        if (tamperDecision is com.godguard.app.engine.TamperDecision.Block) {
-            if (debouncer.shouldTrigger("tamper:$pkg:$cls", nowElapsed)) {
-                scope.launch {
-                    app.repository.recordEvent(EventType.SETTINGS_TAMPER_BLOCKED, "${tamperDecision.tier}: ${tamperDecision.reason} ($pkg)")
+        when (tamperDecision) {
+            is TamperDecision.Block -> {
+                if (debouncer.shouldTrigger("tamper:$pkg", nowElapsed)) {
+                    scope.launch {
+                        app.repository.recordEvent(EventType.SETTINGS_TAMPER_BLOCKED, "${tamperDecision.tier}: ${tamperDecision.reason} ($pkg)")
+                    }
+                    bounceOut(
+                        reason = tamperDecision.reason,
+                        mode = BlockOverlayActivity.MODE_TAMPER,
+                        remainingMillis = if (lockdown.active) (lockdown.endsAtMillis - nowWall).coerceAtLeast(0L) else 0L
+                    )
                 }
-                bounceOut(
-                    reason = tamperDecision.reason,
-                    mode = BlockOverlayActivity.MODE_TAMPER,
-                    remainingMillis = if (lockdown.active) lockdown.endsAtMillis - nowWall else 0L
-                )
+                return
             }
-            return
+            TamperDecision.AllowSafeSettings -> {
+                // Explicitly let Tier C safe Settings (Wi-Fi/Bluetooth/Display/Sound) bypass Full Lockdown
+                return
+            }
+            TamperDecision.Allow -> Unit
         }
+
+        // Only evaluate app-blocking for foreground window transitions or matching active window
+        val isWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (!isWindowChange && activePkg != null && activePkg != pkg) return
 
         // 2. Check Full Lockdown & Daily Limit Blocking
         if (cachedEssential.isEmpty()) {
@@ -184,31 +208,45 @@ class GodGuardAccessibilityService : AccessibilityService() {
             currentDateKey = currentKey
         )
         if (eval.clockTampered) {
-            scope.launch {
-                app.repository.recordEvent(EventType.CLOCK_CHANGED, "System clock jump detected")
+            // Do NOT overwrite lastWallMillis/lastElapsedMillis while clock is tampered so spoofed jump stays blocked!
+            if (debouncer.shouldTrigger("clock_tamper", nowElapsed)) {
+                scope.launch {
+                    app.repository.recordEvent(EventType.CLOCK_CHANGED, "System clock jump detected")
+                }
             }
-        } else if (eval.shouldResetDaily) {
+            return
+        }
+        if (eval.shouldResetDaily) {
             scope.launch { app.repository.applyMidnightRollover() }
             app.securePrefs.lastResetDateKey = currentKey
         }
-        if (!eval.clockTampered && app.securePrefs.lastResetDateKey.isBlank()) {
+        if (app.securePrefs.lastResetDateKey.isBlank()) {
             app.securePrefs.lastResetDateKey = currentKey
         }
         app.securePrefs.lastWallMillis = nowWall
         app.securePrefs.lastElapsedMillis = nowElapsed
     }
 
-    private fun collectVisibleTexts(root: AccessibilityNodeInfo?, limit: Int): List<String> {
+    private fun collectVisibleTextsSafe(root: AccessibilityNodeInfo?, maxNodes: Int, maxTexts: Int): List<String> {
         if (root == null) return emptyList()
         val texts = mutableListOf<String>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
-        while (stack.isNotEmpty() && texts.size < limit) {
+        var visited = 0
+        while (stack.isNotEmpty() && visited < maxNodes && texts.size < maxTexts) {
             val node = stack.removeLast()
-            node.text?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
-            node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { stack.add(it) }
+            visited++
+            runCatching {
+                node.text?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+                node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+                val count = node.childCount
+                for (i in 0 until count) {
+                    node.getChild(i)?.let { stack.add(it) }
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && node !== root) {
+                @Suppress("DEPRECATION")
+                runCatching { node.recycle() }
             }
         }
         return texts
@@ -219,16 +257,17 @@ class GodGuardAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         val app = application as? GodGuardApp
         if (app != null) {
-            scope.launch {
+            // Use app.appScope (not service scope) so onDestroy() never cancels the alert upload!
+            val healthSnapshot = PermissionInspector.inspect(this@GodGuardAccessibilityService)
+            app.appScope.launch {
                 app.repository.recordEvent(EventType.ACCESSIBILITY_DISABLED, "Accessibility service unbound")
                 app.remoteSync.pushHeartbeatAndEvents(
-                    PermissionInspector.inspect(this@GodGuardAccessibilityService),
+                    healthSnapshot,
                     emptyList(),
                     app.repository.getUnsyncedEvents()
                 )
             }
             app.remoteSync.stopManagedRealtimeSync()
-            // Optional ADB self-heal (only active on S25 Ultra when WRITE_SECURE_SETTINGS was granted)
             if (!app.securePrefs.maintenanceWindow.isCurrentlyActive(System.currentTimeMillis())) {
                 AdbSelfHealWatchdog.ensureAccessibilityEnabled(this)
             }

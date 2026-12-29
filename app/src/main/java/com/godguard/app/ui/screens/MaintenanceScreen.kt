@@ -18,11 +18,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -39,7 +42,15 @@ fun MaintenanceScreen(viewModel: MainViewModel) {
     val role by viewModel.deviceRole.collectAsState()
     val friendEnabled by viewModel.friendEnabled.collectAsState()
     val maintenance by viewModel.maintenanceWindow.collectAsState()
-    val isMaintNow = maintenance.isCurrentlyActive(System.currentTimeMillis())
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(maintenance.active, maintenance.expiresAtMillis) {
+        while (maintenance.active && System.currentTimeMillis() < maintenance.expiresAtMillis) {
+            delay(1_000L)
+            now = System.currentTimeMillis()
+        }
+        now = System.currentTimeMillis()
+    }
+    val isMaintNow = maintenance.isCurrentlyActive(now)
 
     var disableInput by remember { mutableStateOf("") }
     var disableFeedback by remember { mutableStateOf<String?>(null) }

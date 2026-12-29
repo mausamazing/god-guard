@@ -127,4 +127,20 @@ class BlockingEngineTest {
         assertFalse(BlockingEngine.canEditAllowlist(DeviceRole.MANAGED, lockdownActive = false, isAdminRemote = false, maintenanceActive = false))
         assertTrue(BlockingEngine.canEditAllowlist(DeviceRole.MANAGED, lockdownActive = true, isAdminRemote = true, maintenanceActive = false))
     }
+
+    @Test
+    fun cannotShortenActiveLockdownOrChangePasswordsWithoutMaintenance() {
+        val active = LockdownState(active = true, startedAtMillis = 1_000L, endsAtMillis = 100_000L)
+        assertFalse(BlockingEngine.canStartLockdown(active, newEndsAtMillis = 50_000L, nowWallMillis = 5_000L, maintenanceActive = false))
+        assertTrue(BlockingEngine.canStartLockdown(active, newEndsAtMillis = 150_000L, nowWallMillis = 5_000L, maintenanceActive = false))
+        assertTrue(BlockingEngine.canStartLockdown(active, newEndsAtMillis = 50_000L, nowWallMillis = 5_000L, maintenanceActive = true))
+        assertFalse(BlockingEngine.canModifySecurityPasswords(active, anyLimitExhausted = false, maintenanceActive = false, nowWallMillis = 5_000L))
+        assertTrue(BlockingEngine.canModifySecurityPasswords(active, anyLimitExhausted = false, maintenanceActive = true, nowWallMillis = 5_000L))
+        assertTrue(BlockingEngine.canModifySecurityPasswords(inactiveLockdown, anyLimitExhausted = false, maintenanceActive = false, nowWallMillis = 5_000L))
+    }
+
+    @Test
+    fun includesAndroidPhoneInEssentialFixedAllowlist() {
+        assertTrue("com.android.phone" in DefaultAllowlist.ESSENTIAL_SYSTEM_FIXED)
+    }
 }

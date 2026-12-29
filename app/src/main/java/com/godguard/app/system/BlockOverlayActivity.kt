@@ -47,16 +47,32 @@ import kotlinx.coroutines.launch
 
 class BlockOverlayActivity : ComponentActivity() {
 
+    private var reasonState = mutableStateOf("Focus protection active")
+    private var modeState = mutableStateOf(MODE_LOCKDOWN)
+    private var remainingState = mutableLongStateOf(0L)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyIntent(intent)
+    }
+
+    private fun applyIntent(intent: Intent) {
+        reasonState.value = intent.getStringExtra(EXTRA_REASON) ?: "Focus protection active"
+        modeState.value = intent.getStringExtra(EXTRA_MODE) ?: MODE_LOCKDOWN
+        remainingState.longValue = intent.getLongExtra(EXTRA_REMAINING_MILLIS, 0L)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as GodGuardApp
-        val reason = intent.getStringExtra(EXTRA_REASON) ?: "Focus protection active"
-        val mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_LOCKDOWN
-        val initialRemaining = intent.getLongExtra(EXTRA_REMAINING_MILLIS, 0L)
+        applyIntent(intent)
 
         setContent {
             GodGuardTheme {
-                var remaining by remember { mutableLongStateOf(initialRemaining) }
+                val reason by reasonState
+                val mode by modeState
+                var remaining by remainingState
                 var showEmergency by remember { mutableStateOf(false) }
                 var allowlistApps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
                 val friendEnabled = remember {
@@ -153,7 +169,7 @@ class BlockOverlayActivity : ComponentActivity() {
                                     OutlinedButton(onClick = {
                                         val launch = packageManager.getLaunchIntentForPackage(pkg)
                                         if (launch != null) {
-                                            startActivity(launch)
+                                            runCatching { startActivity(launch) }
                                             finish()
                                         }
                                     }) {
@@ -163,7 +179,7 @@ class BlockOverlayActivity : ComponentActivity() {
                             }
                         }
 
-                        if (friendEnabled && mode == MODE_LOCKDOWN) {
+                        if (friendEnabled && (mode == MODE_LOCKDOWN || mode == MODE_DAILY_LIMIT)) {
                             Spacer(Modifier.height(32.dp))
                             TextButton(onClick = { showEmergency = true }) {
                                 Text("Emergency Unlock", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -179,8 +195,17 @@ class BlockOverlayActivity : ComponentActivity() {
                                 showEmergency = false
                                 val current = app.securePrefs.lockdownState
                                 app.securePrefs.lockdownState = current.copy(active = false)
+                                val now = System.currentTimeMillis()
+                                app.securePrefs.maintenanceWindow = com.godguard.app.model.MaintenanceWindow(
+                                    active = true,
+                                    expiresAtMillis = now + 5 * 60_000L,
+                                    usedGodPassword = false
+                                )
                                 lifecycleScope.launch {
-                                    app.repository.recordEvent(EventType.EMERGENCY_UNLOCK_USED, "Two-stage emergency unlock completed")
+                                    val ev = app.repository.recordEvent(EventType.EMERGENCY_UNLOCK_USED, "Two-stage emergency unlock completed")
+                                    if (app.securePrefs.deviceRole == com.godguard.app.model.DeviceRole.MANAGED && app.remoteSync.isConfigured) {
+                                        app.remoteSync.pushHeartbeatAndEvents(PermissionInspector.inspect(this@BlockOverlayActivity), emptyList(), listOf(ev))
+                                    }
                                 }
                                 finish()
                             }

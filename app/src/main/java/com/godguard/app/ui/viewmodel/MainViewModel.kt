@@ -119,6 +119,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (res.isSuccess) {
                 deviceRole.value = DeviceRole.MANAGED
                 HeartbeatSyncWorker.schedule(getApplication())
+                remoteSync.startManagedRealtimeSync(app.appScope)
                 statusMessage.value = "Managed device connected."
             }
             onResult(res)
@@ -127,10 +128,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startLockdown(durationMinutes: Int) {
         val now = System.currentTimeMillis()
+        val endsAt = now + durationMinutes * 60_000L
+        val maintenanceActive = prefs.maintenanceWindow.isCurrentlyActive(now)
+        if (!BlockingEngine.canStartLockdown(prefs.lockdownState, endsAt, now, maintenanceActive)) {
+            statusMessage.value = "Cannot shorten an active lockdown. Wait until it ends or enter Maintenance Mode."
+            return
+        }
         val state = LockdownState(
             active = true,
             startedAtMillis = now,
-            endsAtMillis = now + durationMinutes * 60_000L,
+            endsAtMillis = endsAt,
             startedBy = "device"
         )
         prefs.lockdownState = state
@@ -238,9 +245,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyAiLimits(items: List<RecommendedAppLimit>) {
         viewModelScope.launch {
-            AiLimitsCoordinator.applyRecommendations(items, repo)
+            val summary = AiLimitsCoordinator.applyRecommendations(
+                items = items,
+                repository = repo,
+                role = prefs.deviceRole,
+                maintenanceActive = prefs.maintenanceWindow.isCurrentlyActive(System.currentTimeMillis())
+            )
             aiRecommendation.value = null
-            statusMessage.value = "AI safe limits applied and locked in."
+            statusMessage.value = buildString {
+                append("AI safe limits applied: ${summary.appliedCount}")
+                if (summary.queuedCount > 0) append(", queued for midnight: ${summary.queuedCount}")
+                if (summary.skippedManagedCount > 0) append(", skipped (need admin): ${summary.skippedManagedCount}")
+            }
         }
     }
 
@@ -261,6 +277,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLocalDisablePassword(newPassword: String) {
+        val now = System.currentTimeMillis()
+        val anyExhausted = dailyLimits.value.any { (todayUsage.value[it.packageName] ?: 0) >= it.limitMinutes }
+        if (!BlockingEngine.canModifySecurityPasswords(prefs.lockdownState, anyExhausted, prefs.maintenanceWindow.isCurrentlyActive(now), now)) {
+            statusMessage.value = "Unlock Maintenance Mode first to change the disabling password."
+            return
+        }
         if (newPassword.length < 4) {
             statusMessage.value = "Password must be at least 4 characters."
             return
@@ -271,6 +293,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLocalGodPassword(newPassword: String) {
+        val now = System.currentTimeMillis()
+        val anyExhausted = dailyLimits.value.any { (todayUsage.value[it.packageName] ?: 0) >= it.limitMinutes }
+        if (!BlockingEngine.canModifySecurityPasswords(prefs.lockdownState, anyExhausted, prefs.maintenanceWindow.isCurrentlyActive(now), now)) {
+            statusMessage.value = "Unlock Maintenance Mode first to change the God Password."
+            return
+        }
         if (newPassword.length < 4) {
             statusMessage.value = "God Password must be at least 4 characters."
             return

@@ -26,6 +26,7 @@ data class WindowSnapshot(
 
 sealed interface TamperDecision {
     data object Allow : TamperDecision
+    data object AllowSafeSettings : TamperDecision
     data class Block(val tier: String, val reason: String) : TamperDecision
 }
 
@@ -60,24 +61,22 @@ class OemTamperRules(val oemFamily: OemFamily) {
 
         // Tier C: Safe basic Settings always allowed (unless directly targeting God Guard)
         if (pkg == SETTINGS_PKG && !mentionsSelf && isTierCSafeSettings(cls)) {
-            return TamperDecision.Allow
+            return TamperDecision.AllowSafeSettings
         }
 
-        // Tier A (24/7): Protect God Guard's own tamper surfaces on all OEMs
+        // Tier A (24/7): Protect God Guard's own tamper surfaces on all OEMs (including SubSettings)
         if (pkg in PACKAGE_INSTALLERS && mentionsSelf) {
             return TamperDecision.Block("TIER_A", "Uninstall dialog blocked")
         }
         if (pkg == SETTINGS_PKG && mentionsSelf) {
-            if (hasAny(combinedText, APP_TAMPER_KEYWORDS) || hasAny(cls, APP_TAMPER_CLASSES)) {
+            val isTamperPage = hasAny(combinedText, APP_TAMPER_KEYWORDS) ||
+                hasAny(cls, APP_TAMPER_CLASSES) ||
+                combinedText.contains("god guard protection") ||
+                combinedText.contains("use god guard") ||
+                combinedText.contains("device admin apps") ||
+                combinedText.contains("installed apps")
+            if (isTamperPage) {
                 return TamperDecision.Block("TIER_A", "App protection settings blocked")
-            }
-        }
-        if (pkg == SETTINGS_PKG && hasAny(cls, DEVICE_ADMIN_CLASSES) && mentionsSelf) {
-            return TamperDecision.Block("TIER_A", "Device Admin page blocked")
-        }
-        if (pkg == SETTINGS_PKG && hasAny(cls, ACCESSIBILITY_CLASSES) && (mentionsSelf || combinedText.contains("installed apps"))) {
-            if (mentionsSelf) {
-                return TamperDecision.Block("TIER_A", "Accessibility toggle blocked")
             }
         }
 
@@ -102,6 +101,11 @@ class OemTamperRules(val oemFamily: OemFamily) {
             if (pkg == "com.miui.powerkeeper" && mentionsSelf) {
                 return TamperDecision.Block("TIER_A", "MIUI battery restriction page blocked")
             }
+        }
+
+        // Top-level Settings dashboard is never blocked by Tier B text heuristics (avoids bouncing on scrolling past "Developer options")
+        if (pkg == SETTINGS_PKG && SETTINGS_HOMEPAGE_CLASSES.any { cls.contains(it) }) {
+            return TamperDecision.Allow
         }
 
         // Tier B (Active Full Lockdown or any exhausted Daily Limit)
@@ -151,7 +155,10 @@ class OemTamperRules(val oemFamily: OemFamily) {
             "uninstall",
             "disable",
             "deactivate",
-            "remove admin"
+            "remove admin",
+            "use service",
+            "turn off",
+            "stop"
         )
 
         private val APP_TAMPER_CLASSES = listOf(
@@ -162,8 +169,11 @@ class OemTamperRules(val oemFamily: OemFamily) {
             "accessibility"
         )
 
-        private val DEVICE_ADMIN_CLASSES = listOf("deviceadmin")
-        private val ACCESSIBILITY_CLASSES = listOf("accessibility")
+        private val SETTINGS_HOMEPAGE_CLASSES = listOf(
+            "settingshomepageactivity",
+            "settings\$dashboard",
+            "top-level"
+        )
 
         private val TIER_B_SETTINGS_CLASSES = listOf(
             "datetime",
@@ -179,7 +189,6 @@ class OemTamperRules(val oemFamily: OemFamily) {
             "automatic date and time",
             "set date",
             "usb debugging",
-            "developer options",
             "factory data reset",
             "erase all data"
         )

@@ -17,6 +17,8 @@ object DefaultAllowlist {
         "com.android.incallui",
         "com.android.server.telecom",
         "com.android.server.telecomui",
+        "com.android.phone",
+        "com.samsung.android.emergency",
         "com.samsung.android.app.contacts",
         "com.google.android.apps.messaging",
         "com.android.mms",
@@ -145,5 +147,28 @@ object BlockingEngine {
         if (isAdminRemote || maintenanceActive) return true
         if (role == DeviceRole.MANAGED) return false
         return !lockdownActive
+    }
+
+    fun canStartLockdown(
+        current: LockdownState,
+        newEndsAtMillis: Long,
+        nowWallMillis: Long,
+        maintenanceActive: Boolean
+    ): Boolean {
+        if (maintenanceActive) return true
+        if (!current.active || nowWallMillis >= current.endsAtMillis) return newEndsAtMillis > nowWallMillis
+        // While a lockdown is active, only extending it is allowed (never shortening).
+        return newEndsAtMillis >= current.endsAtMillis
+    }
+
+    fun canModifySecurityPasswords(
+        lockdown: LockdownState,
+        anyLimitExhausted: Boolean,
+        maintenanceActive: Boolean,
+        nowWallMillis: Long
+    ): Boolean {
+        if (maintenanceActive) return true
+        val lockActive = lockdown.active && nowWallMillis < lockdown.endsAtMillis
+        return !lockActive && !anyLimitExhausted
     }
 }
