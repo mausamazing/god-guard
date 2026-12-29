@@ -155,4 +155,36 @@ class OemTamperRulesTest {
         )
         assertTrue(samsungRules.evaluate(uninstallDialog, tierBActive = false, maintenanceActive = false) is TamperDecision.Block)
     }
+
+    @Test
+    fun allowsActivatingDeviceAdminWhenNotYetEnabledButBlocksDeactivationOnceEnabled() {
+        val activateScreen = WindowSnapshot(
+            packageName = "com.android.settings",
+            className = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+            visibleTexts = listOf("Activate device admin app?", "God Guard", "Helps prevent accidental uninstallation of God Guard", "Activate", "Cancel")
+        )
+        assertEquals(
+            TamperDecision.Allow,
+            samsungRules.evaluate(activateScreen, tierBActive = false, maintenanceActive = false, deviceAdminEnabled = false)
+        )
+
+        val deactivateScreen = WindowSnapshot(
+            packageName = "com.android.settings",
+            className = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+            visibleTexts = listOf("Device admin app", "God Guard", "Deactivate this device admin app", "Cancel")
+        )
+        assertTrue(
+            samsungRules.evaluate(deactivateScreen, tierBActive = false, maintenanceActive = false, deviceAdminEnabled = true) is TamperDecision.Block
+        )
+
+        // Even while Device Admin is not enabled, App Info Force Stop / Clear Data stays blocked 24/7!
+        val appInfo = WindowSnapshot(
+            packageName = "com.android.settings",
+            className = "com.android.settings.applications.InstalledAppDetails",
+            visibleTexts = listOf("App info", "God Guard", "Force stop", "Storage")
+        )
+        assertTrue(
+            samsungRules.evaluate(appInfo, tierBActive = false, maintenanceActive = false, deviceAdminEnabled = false) is TamperDecision.Block
+        )
+    }
 }

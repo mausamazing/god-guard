@@ -48,7 +48,8 @@ class OemTamperRules(val oemFamily: OemFamily) {
     fun evaluate(
         snapshot: WindowSnapshot,
         tierBActive: Boolean,
-        maintenanceActive: Boolean
+        maintenanceActive: Boolean,
+        deviceAdminEnabled: Boolean = true
     ): TamperDecision {
         if (maintenanceActive) return TamperDecision.Allow
         val pkg = snapshot.packageName.lowercase()
@@ -76,6 +77,16 @@ class OemTamperRules(val oemFamily: OemFamily) {
             return TamperDecision.Allow
         }
         if (pkg == SETTINGS_PKG && mentionsSelf) {
+            // Allow initial activation of Device Admin when it is NOT yet enabled and screen isn't asking to deactivate it
+            val isDeviceAdminScreen = cls.contains("deviceadmin") ||
+                combinedText.contains("device admin app") ||
+                combinedText.contains("device administrator")
+            val isDeactivating = combinedText.contains("deactivate") ||
+                combinedText.contains("remove admin")
+            if (isDeviceAdminScreen && !deviceAdminEnabled && !isDeactivating) {
+                return TamperDecision.Allow
+            }
+
             val isTamperPage = hasAny(combinedText, APP_TAMPER_KEYWORDS) ||
                 hasAny(cls, APP_TAMPER_CLASSES) ||
                 combinedText.contains("god guard protection") ||

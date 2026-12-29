@@ -137,6 +137,27 @@ fun HomeScreen(viewModel: MainViewModel, onOpenLockdown: () -> Unit, onOpenAi: (
                         Text("Turn On Accessibility")
                     }
                 }
+                if (!health.deviceAdmin) {
+                    OutlinedButton(onClick = {
+                        runCatching { context.startActivity(PermissionInspector.deviceAdminIntent(context)) }
+                    }) {
+                        Text("Enable Device Admin")
+                    }
+                }
+                if (!health.usageStats) {
+                    OutlinedButton(onClick = {
+                        runCatching { context.startActivity(PermissionInspector.usageAccessIntent()) }
+                    }) {
+                        Text("Enable Usage Access")
+                    }
+                }
+                if (!health.overlay) {
+                    OutlinedButton(onClick = {
+                        runCatching { context.startActivity(PermissionInspector.overlayIntent(context)) }
+                    }) {
+                        Text("Enable Overlay")
+                    }
+                }
             }
         }
 

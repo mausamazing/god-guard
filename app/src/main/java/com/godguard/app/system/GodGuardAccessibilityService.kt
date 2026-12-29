@@ -104,7 +104,8 @@ class GodGuardAccessibilityService : AccessibilityService() {
         val tamperDecision = oemRules.evaluate(
             snapshot = WindowSnapshot(packageName = pkg, className = cls, visibleTexts = visibleTexts),
             tierBActive = tierBActive,
-            maintenanceActive = false
+            maintenanceActive = false,
+            deviceAdminEnabled = PermissionInspector.isDeviceAdminEnabled(this)
         )
         when (tamperDecision) {
             is TamperDecision.Block -> {
