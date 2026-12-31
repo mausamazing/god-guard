@@ -17,9 +17,9 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/deviceBindings/$(request.auth.uid)).data.deviceId == deviceId;
     }
 
-    // Signed-in devices can check latest APK release metadata (read-only; updated via Console/CI)
+    // Any device can check public APK release metadata (read-only; updated via Console/CI)
     match /appMeta/{docId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if false;
     }
 
