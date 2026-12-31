@@ -7,11 +7,13 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.godguard.app.BuildConfig
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -27,14 +29,74 @@ data class AppReleaseInfo(
 )
 
 object UpdatePolicy {
-    private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
+    const val REPO_OWNER = "mausamazing"
+    const val REPO_NAME = "god-guard"
+    const val GITHUB_LATEST_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
+    private const val ALLOWED_NO_DIGEST_PREFIX = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/"
 
-    fun isUpdateAvailable(currentVersionCode: Int, release: AppReleaseInfo?): Boolean {
+    private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
+    private val SEMVER = Regex("^v?(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?$")
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun parseVersionParts(version: String): Triple<Int, Int, Int>? {
+        val m = SEMVER.matchEntire(version.trim()) ?: return null
+        val major = m.groupValues[1].toIntOrNull() ?: return null
+        val minor = m.groupValues[2].ifEmpty { "0" }.toIntOrNull() ?: return null
+        val patch = m.groupValues[3].ifEmpty { "0" }.toIntOrNull() ?: return null
+        return Triple(major, minor, patch)
+    }
+
+    fun isNewerVersion(currentVersionName: String, candidateVersionName: String): Boolean {
+        val cur = parseVersionParts(currentVersionName) ?: return false
+        val cand = parseVersionParts(candidateVersionName) ?: return false
+        if (cand.first != cur.first) return cand.first > cur.first
+        if (cand.second != cur.second) return cand.second > cur.second
+        return cand.third > cur.third
+    }
+
+    fun isUpdateAvailable(currentVersionName: String, release: AppReleaseInfo?): Boolean {
         if (release == null) return false
-        if (release.versionCode <= currentVersionCode) return false
-        if (!release.apkUrl.trim().startsWith("https://", ignoreCase = true)) return false
-        if (!HEX_64.matches(release.sha256.trim())) return false
-        return true
+        if (!isNewerVersion(currentVersionName, release.versionName)) return false
+        val url = release.apkUrl.trim()
+        if (!url.startsWith("https://", ignoreCase = true)) return false
+        val hash = release.sha256.trim()
+        if (hash.isNotEmpty()) {
+            return HEX_64.matches(hash)
+        }
+        // Only allow missing digest for the official GitHub repo's HTTPS release asset URL
+        return url.startsWith(ALLOWED_NO_DIGEST_PREFIX, ignoreCase = true)
+    }
+
+    fun parseGitHubRelease(rawJson: String): AppReleaseInfo? {
+        return runCatching {
+            val root = json.parseToJsonElement(rawJson).jsonObject
+            val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val cleanVersion = tag.removePrefix("v").removePrefix("V")
+            if (parseVersionParts(cleanVersion) == null) return null
+
+            val assets = root["assets"]?.jsonArray ?: return null
+            val apkAsset = assets
+                .map { it.jsonObject }
+                .firstOrNull { obj ->
+                    val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    name.endsWith(".apk", ignoreCase = true)
+                } ?: return null
+
+            val url = apkAsset["browser_download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (!url.startsWith("https://", ignoreCase = true)) return null
+
+            val rawDigest = apkAsset["digest"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val sha256 = rawDigest.removePrefix("sha256:").removePrefix("SHA256:").trim()
+            val body = root["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+            AppReleaseInfo(
+                versionCode = 0, // version comparison uses semantic versionName from GitHub tag
+                versionName = cleanVersion,
+                apkUrl = url,
+                sha256 = sha256,
+                changelog = body
+            )
+        }.getOrNull()
     }
 
     fun verifyFileSha256(file: File, expectedHex: String): Boolean {
@@ -63,24 +125,25 @@ object AppUpdater {
         .followRedirects(true)
         .build()
 
-    suspend fun fetchLatestRelease(context: Context): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
-        if (!com.godguard.app.sync.FirebaseProvider.hasGoogleServicesResource(context)) {
-            return@withContext Result.success(null)
-        }
+    suspend fun fetchLatestRelease(@Suppress("UNUSED_PARAMETER") context: Context): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
         runCatching {
-            val snap = FirebaseFirestore.getInstance()
-                .collection("appMeta").document("latest")
-                .get(Source.SERVER)
-                .await()
-            if (!snap.exists()) return@runCatching null
-            val release = AppReleaseInfo(
-                versionCode = snap.getLong("latestVersionCode")?.toInt() ?: 0,
-                versionName = snap.getString("latestVersionName").orEmpty(),
-                apkUrl = snap.getString("apkUrl").orEmpty(),
-                sha256 = snap.getString("sha256").orEmpty(),
-                changelog = snap.getString("changelog").orEmpty()
-            )
-            if (UpdatePolicy.isUpdateAvailable(BuildConfig.VERSION_CODE, release)) release else null
+            val request = Request.Builder()
+                .url(UpdatePolicy.GITHUB_LATEST_URL)
+                .addHeader("Accept", "application/vnd.github+json")
+                .addHeader("User-Agent", "GodGuard-Updater/${BuildConfig.VERSION_NAME}")
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (response.code == 404) {
+                    // No releases published yet on GitHub
+                    return@runCatching null
+                }
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("GitHub API returned ${response.code}")
+                }
+                val body = response.body?.string().orEmpty()
+                val release = UpdatePolicy.parseGitHubRelease(body) ?: return@runCatching null
+                if (UpdatePolicy.isUpdateAvailable(BuildConfig.VERSION_NAME, release)) release else null
+            }
         }
     }
 
@@ -90,15 +153,18 @@ object AppUpdater {
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            require(UpdatePolicy.isUpdateAvailable(BuildConfig.VERSION_CODE, release)) {
+            require(UpdatePolicy.isUpdateAvailable(BuildConfig.VERSION_NAME, release)) {
                 "Invalid release metadata."
             }
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            // Remove older cached APKs
             updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
-            val target = File(updatesDir, "godguard-${release.versionCode}.apk")
+            val safeFileVer = release.versionName.replace(Regex("[^0-9.]"), "_")
+            val target = File(updatesDir, "godguard-$safeFileVer.apk")
 
-            val request = Request.Builder().url(release.apkUrl.trim()).build()
+            val request = Request.Builder()
+                .url(release.apkUrl.trim())
+                .addHeader("User-Agent", "GodGuard-Updater/${BuildConfig.VERSION_NAME}")
+                .build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw IllegalStateException("Download failed (${response.code}).")
@@ -122,7 +188,7 @@ object AppUpdater {
                 }
             }
 
-            if (!UpdatePolicy.verifyFileSha256(target, release.sha256)) {
+            if (release.sha256.isNotBlank() && !UpdatePolicy.verifyFileSha256(target, release.sha256)) {
                 target.delete()
                 throw SecurityException("Downloaded APK checksum mismatch. Update aborted for safety.")
             }

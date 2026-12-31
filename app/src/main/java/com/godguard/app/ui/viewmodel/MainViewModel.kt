@@ -111,9 +111,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "You're on the latest version."
                     }
                 }
-            }.onFailure {
+            }.onFailure { err ->
                 if (!silent) {
-                    statusMessage.value = "Couldn't check for updates right now."
+                    statusMessage.value = "Update check failed: ${err.message ?: "check internet"}"
                 }
             }
         }
