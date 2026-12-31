@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,6 +53,9 @@ fun AdminScreen(adminViewModel: AdminViewModel) {
     var password by remember { mutableStateOf("") }
     var newDisablePass by remember { mutableStateOf("") }
     var newGodPass by remember { mutableStateOf("") }
+    var customLockMinutes by remember { mutableStateOf("45") }
+    var appSearch by remember { mutableStateOf("") }
+    var editingLimitApp by remember { mutableStateOf<com.godguard.app.model.AppUsageStat?>(null) }
 
     Column(
         modifier = Modifier
@@ -160,10 +164,33 @@ fun AdminScreen(adminViewModel: AdminViewModel) {
 
         if (selectedId != null) {
             SectionHeader("Remote Lockdown Control")
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { adminViewModel.startRemoteLockdown(60) }, modifier = Modifier.weight(1f)) { Text("Lock 1h") }
-                Button(onClick = { adminViewModel.startRemoteLockdown(180) }, modifier = Modifier.weight(1f)) { Text("Lock 3h") }
-                OutlinedButton(onClick = { adminViewModel.endRemoteLockdown() }, modifier = Modifier.weight(1f)) { Text("End Lock") }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h", 180 to "3h").forEach { (mins, lbl) ->
+                    Button(
+                        onClick = { adminViewModel.startRemoteLockdown(mins) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text(lbl) }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = customLockMinutes,
+                    onValueChange = { customLockMinutes = it.filter(Char::isDigit).take(4) },
+                    label = { Text("Custom (min)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                    singleLine = true
+                )
+                Button(onClick = {
+                    val mins = (customLockMinutes.toIntOrNull() ?: 30).coerceIn(1, 1440)
+                    adminViewModel.startRemoteLockdown(mins)
+                }) { Text("Lock") }
+                OutlinedButton(onClick = { adminViewModel.endRemoteLockdown() }) { Text("End") }
             }
 
             SectionHeader("Disabling & God Password Rotation")
@@ -218,8 +245,23 @@ fun AdminScreen(adminViewModel: AdminViewModel) {
             }
 
             SectionHeader("Allowed Apps & Limits (${apps.size})")
+            OutlinedTextField(
+                value = appSearch,
+                onValueChange = { appSearch = it },
+                label = { Text("Search apps") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
             val limitsMap = limits.associateBy { it.packageName }
-            apps.take(30).forEach { app ->
+            val filteredApps = remember(apps, appSearch, allowlist) {
+                val base = if (appSearch.isBlank()) apps else apps.filter {
+                    it.appLabel.contains(appSearch, ignoreCase = true) ||
+                        it.packageName.contains(appSearch, ignoreCase = true)
+                }
+                base.sortedWith(compareByDescending<com.godguard.app.model.AppUsageStat> { it.packageName in allowlist }
+                    .thenBy { it.appLabel.lowercase() })
+            }
+            filteredApps.forEach { app ->
                 val allowed = app.packageName in allowlist
                 val limit = limitsMap[app.packageName]
                 Card {
@@ -237,9 +279,48 @@ fun AdminScreen(adminViewModel: AdminViewModel) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        TextButton(onClick = { editingLimitApp = app }) {
+                            Text(if (limit != null) "${limit.limitMinutes}m" else "Limit")
+                        }
                         Switch(checked = allowed, onCheckedChange = { adminViewModel.toggleRemoteAllowlist(app.packageName, it) })
                     }
                 }
+            }
+
+            editingLimitApp?.let { app ->
+                val existing = limitsMap[app.packageName]
+                var minsText by remember(app.packageName) { mutableStateOf((existing?.limitMinutes ?: 30).toString()) }
+                AlertDialog(
+                    onDismissRequest = { editingLimitApp = null },
+                    title = { Text("Remote Limit: ${app.appLabel}") },
+                    text = {
+                        OutlinedTextField(
+                            value = minsText,
+                            onValueChange = { minsText = it.filter(Char::isDigit).take(3) },
+                            label = { Text("Minutes per day") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true
+                        )
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            val mins = (minsText.toIntOrNull() ?: 30).coerceIn(1, 720)
+                            adminViewModel.setRemoteLimit(app.packageName, app.appLabel, mins)
+                            editingLimitApp = null
+                        }) { Text("Save") }
+                    },
+                    dismissButton = {
+                        Row {
+                            if (existing != null) {
+                                TextButton(onClick = {
+                                    adminViewModel.setRemoteLimit(app.packageName, app.appLabel, null)
+                                    editingLimitApp = null
+                                }) { Text("Remove") }
+                            }
+                            TextButton(onClick = { editingLimitApp = null }) { Text("Cancel") }
+                        }
+                    }
+                )
             }
 
             Spacer(Modifier.height(4.dp))

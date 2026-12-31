@@ -40,6 +40,7 @@ class GodGuardAccessibilityService : AccessibilityService() {
     @Volatile private var cachedAllowlist: Set<String> = emptySet()
     @Volatile private var cachedLimits: Map<String, DailyLimitRule> = emptyMap()
     @Volatile private var cachedUsage: Map<String, Int> = emptyMap()
+    @Volatile private var cachedLaunchable: Set<String> = emptySet()
     @Volatile private var lastActivityPkg: String = ""
     @Volatile private var lastActivityClass: String = ""
 
@@ -48,6 +49,17 @@ class GodGuardAccessibilityService : AccessibilityService() {
         val app = application as? GodGuardApp ?: return
         cachedEssential = AppCatalog.resolveEssentialPackages(this)
         refreshCaches(force = true)
+        // Observe allowlist & daily limits atomically so remote changes apply instantly without empty-set races.
+        scope.launch {
+            app.repository.observeAllowlist().collect { list ->
+                cachedAllowlist = list.map { it.packageName }.toSet()
+            }
+        }
+        scope.launch {
+            app.repository.observeDailyLimits().collect { list ->
+                cachedLimits = list.associateBy { it.packageName }
+            }
+        }
         HeartbeatSyncWorker.schedule(this)
         if (app.securePrefs.deviceRole == DeviceRole.MANAGED) {
             app.remoteSync.startManagedRealtimeSync(app.appScope)
@@ -144,6 +156,18 @@ class GodGuardAccessibilityService : AccessibilityService() {
         val isWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         if (!isWindowChange && activePkg != null && activePkg != pkg) return
 
+        // Avoid kicking users out of an allowed foreground app (e.g. YouTube) due to non-launchable ad/system/MIUI overlays
+        if (BlockingEngine.shouldIgnoreBackgroundOverlayEvent(
+                eventPackage = pkg,
+                activeWindowPackage = activePkg,
+                essentialPackages = cachedEssential,
+                userAllowlist = cachedAllowlist,
+                launchableApps = cachedLaunchable
+            )
+        ) {
+            return
+        }
+
         // 2. Check Full Lockdown & Daily Limit Blocking
         if (cachedEssential.isEmpty()) {
             cachedEssential = AppCatalog.resolveEssentialPackages(this)
@@ -162,6 +186,7 @@ class GodGuardAccessibilityService : AccessibilityService() {
             BlockDecision.Allow -> Unit
             is BlockDecision.BlockLockdown -> {
                 if (debouncer.shouldTrigger("block:$pkg", nowElapsed)) {
+                    android.util.Log.i("GodGuard", "Lockdown blocked pkg=$pkg active=$activePkg")
                     bounceOut(
                         reason = "Study Lockdown active",
                         mode = BlockOverlayActivity.MODE_LOCKDOWN,
@@ -203,8 +228,10 @@ class GodGuardAccessibilityService : AccessibilityService() {
                 cachedAllowlist = app.repository.getAllowlistPackages()
                 cachedLimits = app.repository.getDailyLimitsMap()
                 cachedUsage = UsageTracker.getTodayUsageMinutes(this@GodGuardAccessibilityService)
-                if (force) {
+                if (force || cachedLaunchable.isEmpty()) {
                     cachedEssential = AppCatalog.resolveEssentialPackages(this@GodGuardAccessibilityService)
+                    cachedLaunchable = AppCatalog.getLaunchableApps(this@GodGuardAccessibilityService)
+                        .map { it.packageName }.toSet()
                 }
             }
         }

@@ -72,8 +72,16 @@ object AppCatalog {
             ime?.substringBefore("/")?.takeIf { it.isNotBlank() }?.let { result.add(it) }
         }
 
-        // Android system emergency & permission controller helpers
+        // Android system runtime/overlay helpers so allowed apps (e.g. YouTube) never get closed by ads/dialogs/toasts
+        result.add("android")
         result.add("com.android.systemui")
+        result.add("com.google.android.gms")
+        result.add("com.google.android.gsf")
+        result.add("com.google.android.webview")
+        result.add("com.android.webview")
+        result.add("com.android.permissioncontroller")
+        result.add("com.google.android.permissioncontroller")
+        result.add("com.android.captiveportallogin")
         return result
     }
 }

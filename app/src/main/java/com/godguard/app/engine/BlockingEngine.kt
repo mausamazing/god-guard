@@ -171,4 +171,23 @@ object BlockingEngine {
         val lockActive = lockdown.active && nowWallMillis < lockdown.endsAtMillis
         return !lockActive && !anyLimitExhausted
     }
+
+    /**
+     * Prevents non-launchable system/ad/SDK/overlay window events from kicking a user out
+     * of an allowed foreground app (e.g. YouTube playback, ads, Cast, or MIUI system toasts),
+     * while still blocking real launchable distracting apps opened in split-screen/pop-up.
+     */
+    fun shouldIgnoreBackgroundOverlayEvent(
+        eventPackage: String,
+        activeWindowPackage: String?,
+        essentialPackages: Set<String>,
+        userAllowlist: Set<String>,
+        launchableApps: Set<String>
+    ): Boolean {
+        if (activeWindowPackage.isNullOrBlank() || activeWindowPackage == eventPackage) return false
+        val activeIsAllowed = activeWindowPackage in essentialPackages || activeWindowPackage in userAllowlist
+        if (!activeIsAllowed) return false
+        // If event came from a real launchable user app (e.g. pop-up Instagram), still enforce blocking.
+        return eventPackage !in launchableApps
+    }
 }

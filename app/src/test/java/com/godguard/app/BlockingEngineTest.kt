@@ -143,4 +143,41 @@ class BlockingEngineTest {
     fun includesAndroidPhoneInEssentialFixedAllowlist() {
         assertTrue("com.android.phone" in DefaultAllowlist.ESSENTIAL_SYSTEM_FIXED)
     }
+
+    @Test
+    fun ignoresNonLaunchableOverlayEventsWhileAllowedAppIsForeground() {
+        val launchableApps = setOf("com.google.android.youtube", "com.instagram.android", "com.whatsapp")
+        val allowed = setOf("com.google.android.youtube")
+
+        // Non-launchable system/ad/SDK event while YouTube is foreground must NOT bounce YouTube
+        assertTrue(
+            BlockingEngine.shouldIgnoreBackgroundOverlayEvent(
+                eventPackage = "com.google.android.gms",
+                activeWindowPackage = "com.google.android.youtube",
+                essentialPackages = essential,
+                userAllowlist = allowed,
+                launchableApps = launchableApps
+            )
+        )
+        // MIUI ad/system overlay event while YouTube is foreground must NOT bounce YouTube
+        assertTrue(
+            BlockingEngine.shouldIgnoreBackgroundOverlayEvent(
+                eventPackage = "com.miui.msa.global",
+                activeWindowPackage = "com.google.android.youtube",
+                essentialPackages = essential,
+                userAllowlist = allowed,
+                launchableApps = launchableApps
+            )
+        )
+        // Opening a blocked launchable app (split-screen/pop-up) over YouTube MUST still be blocked!
+        assertFalse(
+            BlockingEngine.shouldIgnoreBackgroundOverlayEvent(
+                eventPackage = "com.instagram.android",
+                activeWindowPackage = "com.google.android.youtube",
+                essentialPackages = essential,
+                userAllowlist = allowed,
+                launchableApps = launchableApps
+            )
+        )
+    }
 }

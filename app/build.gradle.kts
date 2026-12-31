@@ -29,8 +29,8 @@ android {
         applicationId = "com.godguard.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         buildConfigField("boolean", "FIREBASE_CONFIGURED", hasGoogleServicesJson.toString())
         buildConfigField("String", "DEFAULT_GEMINI_API_KEY", "\"$defaultGeminiKey\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

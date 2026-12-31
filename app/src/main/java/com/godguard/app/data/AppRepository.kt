@@ -1,5 +1,6 @@
 package com.godguard.app.data
 
+import androidx.room.withTransaction
 import com.godguard.app.model.AppUsageStat
 import com.godguard.app.model.DailyLimitRule
 import com.godguard.app.model.EventType
@@ -24,9 +25,11 @@ class AppRepository(private val db: GodGuardDatabase) {
     }
 
     suspend fun replaceAllowlist(items: List<AllowlistEntity>) {
-        db.allowlistDao().clearAll()
-        if (items.isNotEmpty()) {
-            db.allowlistDao().upsertAll(items)
+        db.withTransaction {
+            db.allowlistDao().clearAll()
+            if (items.isNotEmpty()) {
+                db.allowlistDao().upsertAll(items)
+            }
         }
     }
 
@@ -48,9 +51,11 @@ class AppRepository(private val db: GodGuardDatabase) {
     }
 
     suspend fun replaceDailyLimits(rules: List<DailyLimitRule>) {
-        db.dailyLimitDao().clearAll()
-        if (rules.isNotEmpty()) {
-            db.dailyLimitDao().upsertAll(rules.map { it.toEntity() })
+        db.withTransaction {
+            db.dailyLimitDao().clearAll()
+            if (rules.isNotEmpty()) {
+                db.dailyLimitDao().upsertAll(rules.map { it.toEntity() })
+            }
         }
     }
 

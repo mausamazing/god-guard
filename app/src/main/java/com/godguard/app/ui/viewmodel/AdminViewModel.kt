@@ -136,14 +136,20 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startRemoteLockdown(minutes: Int) {
         val deviceId = selectedDeviceId.value ?: return
+        val safeMinutes = minutes.coerceIn(1, 1440)
         val now = System.currentTimeMillis()
         val payload = buildJsonObject {
             put("startedAtMillis", now)
-            put("endsAtMillis", now + minutes * 60_000L)
+            put("endsAtMillis", now + safeMinutes * 60_000L)
         }.toString()
+        val label = when {
+            safeMinutes >= 60 && safeMinutes % 60 == 0 -> "${safeMinutes / 60}h"
+            safeMinutes > 60 -> "${safeMinutes / 60}h ${safeMinutes % 60}m"
+            else -> "${safeMinutes}m"
+        }
         viewModelScope.launch {
             sync.sendCommand(deviceId, "START_LOCKDOWN", payload)
-                .onSuccess { feedback.value = "Remote ${minutes}m lockdown sent." }
+                .onSuccess { feedback.value = "Remote $label lockdown sent." }
                 .onFailure { feedback.value = it.message }
         }
     }

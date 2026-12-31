@@ -11,3 +11,5 @@ app/google-services.json
 captures/
 .externalNativeBuild/
 .cxx/
+*.apk
+
